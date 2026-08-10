@@ -1,0 +1,6 @@
+.idea/
+.env
+.migration/
+bin/
+coverage.out
+*.log
