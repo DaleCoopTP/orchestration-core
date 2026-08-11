@@ -8,7 +8,7 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -57,7 +57,7 @@ func main() {
 	shutdown := flag.Duration("shutdown-timeout", 5*time.Second, "shutdown timeout")
 	flag.Parse()
 	if *shutdown <= 0 {
-		log.Print("dummybot configuration error")
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "dummybot", "outcome", "failed", "safe_code", "configuration_error")
 		os.Exit(1)
 	}
 	server := &http.Server{Addr: *addr, Handler: handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -65,7 +65,7 @@ func main() {
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(done)
 	if err := run(server, done, *shutdown, server.ListenAndServe); err != nil {
-		log.Print("dummybot stopped unexpectedly")
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "dummybot", "outcome", "failed", "safe_code", "operational_error")
 		os.Exit(1)
 	}
 }

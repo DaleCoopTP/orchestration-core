@@ -3,11 +3,18 @@ package httpapi
 import (
 	"context"
 	"net/http"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type Readiness func(context.Context) bool
 
 func Admin(readiness Readiness) http.Handler {
+	return AdminWithMetrics(readiness, nil)
+}
+
+func AdminWithMetrics(readiness Readiness, registry prometheus.Gatherer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -31,5 +38,12 @@ func Admin(readiness Readiness) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ready\n"))
 	})
+	if registry != nil {
+		metrics := promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
+		mux.Handle("/metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = readiness(r.Context())
+			metrics.ServeHTTP(w, r)
+		}))
+	}
 	return mux
 }

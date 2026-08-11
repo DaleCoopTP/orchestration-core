@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -23,7 +24,7 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, os.Args[1:], os.Getenv("DATABASE_URL"), os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "migrate", "outcome", "failed", "safe_code", "operational_error")
 		os.Exit(1)
 	}
 }

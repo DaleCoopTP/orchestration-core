@@ -9,7 +9,8 @@ func TestWorkerConfigurationIsRoleAwareAndExplicit(t *testing.T) {
 	values := map[string]string{
 		"DATABASE_URL": "postgres://example.invalid/orchestration", "WORKER_ID": "worker-1",
 		"WORKER_POLL_INTERVAL": "250ms", "WORKER_DRAIN_TIMEOUT": "10s",
-		"SIMULATOR_ADAPTER_MODE": "deterministic", "CLIENT_ADAPTER_MODE": "deterministic",
+		"WORKER_ADMIN_LISTEN_ADDR": "127.0.0.1:8082",
+		"SIMULATOR_ADAPTER_MODE":   "deterministic", "CLIENT_ADAPTER_MODE": "deterministic",
 		"JUDGE_ADAPTER_MODE": "deterministic",
 	}
 	lookup := func(name string) string { return values[name] }
@@ -29,5 +30,10 @@ func TestWorkerConfigurationIsRoleAwareAndExplicit(t *testing.T) {
 	}
 	if _, err := WorkerFromEnvironment(lookup, "maintenance"); err != nil {
 		t.Fatalf("maintenance unexpectedly requires adapter: %v", err)
+	}
+	values["JUDGE_ADAPTER_MODE"] = "deterministic"
+	delete(values, "WORKER_ADMIN_LISTEN_ADDR")
+	if _, err := WorkerFromEnvironment(lookup, "maintenance"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+		t.Fatalf("missing worker admin address error = %v", err)
 	}
 }

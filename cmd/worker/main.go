@@ -6,30 +6,36 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	appdialogue "github.com/DaleCoopTP/orchestration-core/internal/application/dialogue"
 	appfinal "github.com/DaleCoopTP/orchestration-core/internal/application/finalization"
 	appjudge "github.com/DaleCoopTP/orchestration-core/internal/application/judge"
 	"github.com/DaleCoopTP/orchestration-core/internal/config"
+	"github.com/DaleCoopTP/orchestration-core/internal/httpapi"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference/deterministic"
 	inferhttp "github.com/DaleCoopTP/orchestration-core/internal/inference/http"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference/replay"
+	"github.com/DaleCoopTP/orchestration-core/internal/observability"
 	pgstore "github.com/DaleCoopTP/orchestration-core/internal/postgres"
 	"github.com/DaleCoopTP/orchestration-core/internal/queue"
 	"github.com/DaleCoopTP/orchestration-core/internal/recovery"
 	"github.com/DaleCoopTP/orchestration-core/internal/worker"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Getenv); err != nil {
-		slog.Error("worker process stopped", "error", err)
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "worker", "outcome", "failed", "safe_code", "operational_error")
 		os.Exit(1)
 	}
 }
@@ -55,11 +61,39 @@ func run(ctx context.Context, args []string, lookup func(string) string) error {
 	if err != nil || !ready {
 		return errors.New("database schema is not ready")
 	}
-	components, err := compose(processConfig, pool)
+	metricRegistry := prometheus.NewRegistry()
+	metrics, err := observability.NewMetrics(metricRegistry, string(processConfig.Role))
+	if err != nil {
+		return errors.New("observability configuration is invalid")
+	}
+	logger := observability.NewLogger(slog.New(slog.NewJSONHandler(os.Stderr, nil)), "worker", string(processConfig.Role))
+	components, err := compose(processConfig, pool, metrics, logger)
 	if err != nil {
 		return err
 	}
-	return worker.RunRole(ctx, processConfig.Role, components)
+	var live atomic.Bool
+	live.Store(true)
+	metrics.SetReady(string(processConfig.Role), true)
+	defer metrics.SetReady(string(processConfig.Role), false)
+	defer live.Store(false)
+	readiness := func(requestCtx context.Context) bool {
+		if !live.Load() || ctx.Err() != nil || requestCtx.Err() != nil {
+			metrics.SetReady(string(processConfig.Role), false)
+			return false
+		}
+		if err := pgstore.Ping(requestCtx, pool); err != nil {
+			metrics.SetReady(string(processConfig.Role), false)
+			return false
+		}
+		ready, readyErr := pgstore.Ready(requestCtx, pool)
+		isReady := readyErr == nil && ready
+		metrics.SetReady(string(processConfig.Role), isReady)
+		return isReady
+	}
+	admin := observability.InstrumentHTTP(httpapi.AdminWithMetrics(readiness, metricRegistry), metrics, logger)
+	return serve(ctx, &http.Server{Addr: processConfig.AdminAddr, Handler: admin, ReadHeaderTimeout: 5 * time.Second}, func(runCtx context.Context) error {
+		return worker.RunRole(runCtx, processConfig.Role, components)
+	})
 }
 
 func parseRole(args []string) (string, error) {
@@ -75,7 +109,7 @@ func parseRole(args []string) (string, error) {
 	return *role, nil
 }
 
-func compose(processConfig config.Worker, pool *pgxpool.Pool) (worker.Components, error) {
+func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observability.Metrics, logger observability.Logger) (worker.Components, error) {
 	policy := recovery.DefaultPolicy()
 	queueStore := pgstore.NewTaskQueue(pool)
 	recoveryStore, err := pgstore.NewTaskRecovery(pool, policy, recovery.NoJitter{})
@@ -97,7 +131,7 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool) (worker.Components
 			store, store, appdialogue.StaticSimulatorResolver{Mode: processConfig.Simulator.Mode, Simulator: simulator},
 			client, appdialogue.UUIDv7Source{}, appdialogue.SystemClock{},
 		)
-		components.Dialogue, err = newRunner(queue.Dialogue, processConfig, policy, queueStore, recoveryStore, handler)
+		components.Dialogue, err = newRunner(queue.Dialogue, processConfig, policy, queueStore, recoveryStore, handler, metrics)
 		if err != nil {
 			return worker.Components{}, err
 		}
@@ -109,7 +143,7 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool) (worker.Components
 		}
 		store := pgstore.NewJudgeStore(pool)
 		handler := appjudge.NewService(store, store, adapter, appjudge.UUIDv7Source{}, appjudge.SystemClock{})
-		components.Judge, err = newRunner(queue.Judge, processConfig, policy, queueStore, recoveryStore, handler)
+		components.Judge, err = newRunner(queue.Judge, processConfig, policy, queueStore, recoveryStore, handler, metrics)
 		if err != nil {
 			return worker.Components{}, err
 		}
@@ -129,7 +163,11 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool) (worker.Components
 		if supervisorErr != nil {
 			return worker.Components{}, errors.New("maintenance configuration is invalid")
 		}
-		components.Maintenance, err = worker.Composite(reaper, scanner)
+		sampler, supervisorErr := observability.NewSampler(pgstore.NewSamplerStore(pool), metrics, logger, 15*time.Second, 5*time.Second, observability.SystemTickerFactory{})
+		if supervisorErr != nil {
+			return worker.Components{}, errors.New("maintenance configuration is invalid")
+		}
+		components.Maintenance, err = worker.Composite(reaper, scanner, sampler)
 		if err != nil {
 			return worker.Components{}, errors.New("maintenance configuration is invalid")
 		}
@@ -137,12 +175,37 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool) (worker.Components
 	return components, nil
 }
 
-func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, handler worker.Handler) (*worker.Runner, error) {
-	return worker.NewRunner(
+func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, handler worker.Handler, metrics *observability.Metrics) (*worker.Runner, error) {
+	runner, err := worker.NewRunner(
 		kind, processConfig.WorkerID, policy, recovery.NoJitter{}, worker.SystemClock{},
 		worker.SystemTickerFactory{}, worker.SystemTimerFactory{}, queueStore, recoveryStore, handler,
 		processConfig.PollInterval, processConfig.DrainTimeout,
 	)
+	if err == nil {
+		runner.SetObserver(metrics)
+	}
+	return runner, err
+}
+
+func serve(ctx context.Context, server *http.Server, runSupervisor func(context.Context) error) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, 2)
+	go func() { results <- server.ListenAndServe() }()
+	go func() { results <- runSupervisor(runCtx) }()
+	first := <-results
+	cancel()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = server.Shutdown(shutdownCtx)
+	shutdownCancel()
+	second := <-results
+	if !errors.Is(first, http.ErrServerClosed) && first != nil {
+		return errors.New("worker operational failure")
+	}
+	if !errors.Is(second, http.ErrServerClosed) && second != nil {
+		return errors.New("worker operational failure")
+	}
+	return nil
 }
 
 type inferenceAdapters interface {

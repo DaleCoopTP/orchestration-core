@@ -14,6 +14,7 @@ import (
 	runapp "github.com/DaleCoopTP/orchestration-core/internal/application/run"
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const testAPIKey = "0123456789abcdef0123456789abcdef"
@@ -186,6 +187,19 @@ func TestAdminEndpoints(t *testing.T) {
 		if response.Code != test.wantStatus {
 			t.Fatalf("%s ready=%t status = %d", test.path, test.ready, response.Code)
 		}
+	}
+}
+
+func TestAdminMetricsUseOnlyInjectedRegistry(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	counter := prometheus.NewCounter(prometheus.CounterOpts{Name: "injected_only_total", Help: "Test metric."})
+	registry.MustRegister(counter)
+	counter.Inc()
+	calls := 0
+	response := httptest.NewRecorder()
+	AdminWithMetrics(func(context.Context) bool { calls++; return true }, registry).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusOK || calls != 1 || !strings.Contains(response.Body.String(), "injected_only_total") || strings.Contains(response.Body.String(), "go_goroutines") {
+		t.Fatalf("metrics response = %d %s", response.Code, response.Body.String())
 	}
 }
 

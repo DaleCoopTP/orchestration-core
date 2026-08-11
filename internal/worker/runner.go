@@ -50,6 +50,13 @@ type HandlerFunc func(context.Context, queue.Lease) error
 
 func (f HandlerFunc) Handle(ctx context.Context, lease queue.Lease) error { return f(ctx, lease) }
 
+type Observer interface {
+	SetActiveHandlers(string, int)
+	ObserveClaim(string, string)
+	ObserveHandler(string, string)
+	ObserveHeartbeat(string, string)
+}
+
 type Runner struct {
 	kind         queue.Kind
 	workerID     string
@@ -63,7 +70,10 @@ type Runner struct {
 	handler      Handler
 	pollPeriod   time.Duration
 	drainTimeout time.Duration
+	observer     Observer
 }
+
+func (r *Runner) SetObserver(observer Observer) { r.observer = observer }
 
 func NewRunner(
 	kind queue.Kind,
@@ -98,6 +108,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	handlerCtx, cancelHandlers := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelHandlers()
 	active := 0
+	if r.observer != nil {
+		r.observer.SetActiveHandlers(string(r.kind), active)
+	}
 	stopping := false
 	var operationalErr error
 	var drain Timer
@@ -133,6 +146,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			cancelHandlers()
 		case err := <-completed:
 			active--
+			if r.observer != nil {
+				r.observer.SetActiveHandlers(string(r.kind), active)
+			}
 			if err != nil && operationalErr == nil {
 				operationalErr = ErrOperational
 				beginStopping()
@@ -148,14 +164,26 @@ func (r *Runner) Run(ctx context.Context) error {
 					Kind: r.kind, WorkerID: r.workerID, Now: now, LeaseDuration: r.policy.TaskLease,
 				})
 				if err != nil {
+					if r.observer != nil {
+						r.observer.ObserveClaim(string(r.kind), "failed")
+					}
 					operationalErr = ErrOperational
 					beginStopping()
 					break
 				}
 				if !found {
+					if r.observer != nil {
+						r.observer.ObserveClaim(string(r.kind), "not_claimed")
+					}
 					break
 				}
+				if r.observer != nil {
+					r.observer.ObserveClaim(string(r.kind), "claimed")
+				}
 				active++
+				if r.observer != nil {
+					r.observer.SetActiveHandlers(string(r.kind), active)
+				}
 				go func() { completed <- r.runLease(handlerCtx, lease) }()
 			}
 		}
@@ -178,16 +206,28 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 		select {
 		case handlerErr := <-handlerDone:
 			if handlerErr == nil {
+				if r.observer != nil {
+					r.observer.ObserveHandler(string(r.kind), "success")
+				}
 				return nil
 			}
 			if ctx.Err() != nil {
+				if r.observer != nil {
+					r.observer.ObserveHandler(string(r.kind), "failed")
+				}
 				return nil
 			}
 			if errors.Is(handlerErr, queue.ErrLeaseLost) {
+				if r.observer != nil {
+					r.observer.ObserveHandler(string(r.kind), "lease_lost")
+				}
 				return nil
 			}
 			failure, ok := recovery.AsHandlerFailure(handlerErr)
 			if !ok {
+				if r.observer != nil {
+					r.observer.ObserveHandler(string(r.kind), "failed")
+				}
 				return ErrOperational
 			}
 			now := r.clock.Now()
@@ -200,7 +240,13 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 				request.NextAttemptAt = now.Add(delay)
 			}
 			if _, err := r.resolver.ResolveFailure(ctx, request); err != nil && !errors.Is(err, queue.ErrLeaseLost) {
+				if r.observer != nil {
+					r.observer.ObserveHandler(string(r.kind), "failed")
+				}
 				return ErrOperational
+			}
+			if r.observer != nil {
+				r.observer.ObserveHandler(string(r.kind), "failed")
 			}
 			return nil
 		case <-heartbeat.C():
@@ -211,12 +257,21 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 			})
 			cancel()
 			if err == nil {
+				if r.observer != nil {
+					r.observer.ObserveHeartbeat(string(r.kind), "success")
+				}
 				continue
 			}
 			cancelHandler()
 			<-handlerDone
 			if errors.Is(err, queue.ErrLeaseLost) {
+				if r.observer != nil {
+					r.observer.ObserveHeartbeat(string(r.kind), "lease_lost")
+				}
 				return nil
+			}
+			if r.observer != nil {
+				r.observer.ObserveHeartbeat(string(r.kind), "failed")
 			}
 			return ErrOperational
 		}

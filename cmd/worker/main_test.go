@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/worker"
@@ -18,4 +20,17 @@ func TestParseRoleRequiresKnownExplicitFlag(t *testing.T) {
 			t.Fatalf("parseRole(%s) = %q, %v", role, got, err)
 		}
 	}
+}
+
+func TestServeReturnsOperationalErrorWhenAdminCannotListen(t *testing.T) {
+	stopped := make(chan struct{})
+	err := serve(context.Background(), &http.Server{Addr: "invalid-address"}, func(ctx context.Context) error {
+		<-ctx.Done()
+		close(stopped)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("admin listen failure was accepted")
+	}
+	<-stopped
 }

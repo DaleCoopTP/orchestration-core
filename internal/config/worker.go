@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +26,7 @@ type Worker struct {
 	WorkerID     string
 	PollInterval time.Duration
 	DrainTimeout time.Duration
+	AdminAddr    string
 	Simulator    InferenceAdapter
 	Client       InferenceAdapter
 	Judge        InferenceAdapter
@@ -49,6 +52,7 @@ func WorkerFromEnvironment(lookup func(string) string, roleValue string) (Worker
 	config := Worker{
 		DatabaseURL: strings.TrimSpace(lookup("DATABASE_URL")), Role: role,
 		WorkerID: strings.TrimSpace(lookup("WORKER_ID")), PollInterval: poll, DrainTimeout: drain,
+		AdminAddr: strings.TrimSpace(lookup("WORKER_ADMIN_LISTEN_ADDR")),
 		Simulator: adapterFromEnvironment(lookup, "SIMULATOR", credential),
 		Client:    adapterFromEnvironment(lookup, "CLIENT", credential),
 		Judge:     adapterFromEnvironment(lookup, "JUDGE", credential),
@@ -70,7 +74,7 @@ func adapterFromEnvironment(lookup func(string) string, prefix, credential strin
 
 func (c Worker) Validate() error {
 	if c.DatabaseURL == "" || c.WorkerID == "" || c.WorkerID != strings.TrimSpace(c.WorkerID) ||
-		len(c.WorkerID) > 256 || !utf8.ValidString(c.WorkerID) || c.PollInterval <= 0 || c.DrainTimeout <= 0 {
+		len(c.WorkerID) > 256 || !utf8.ValidString(c.WorkerID) || c.PollInterval <= 0 || c.DrainTimeout <= 0 || !validWorkerListenAddress(c.AdminAddr) {
 		return ErrInvalidWorkerConfiguration
 	}
 	if _, err := worker.ParseRole(string(c.Role)); err != nil {
@@ -84,6 +88,15 @@ func (c Worker) Validate() error {
 		return ErrInvalidWorkerConfiguration
 	}
 	return nil
+}
+
+func validWorkerListenAddress(address string) bool {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	value, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && value > 0
 }
 
 func validAdapter(adapter InferenceAdapter) bool {

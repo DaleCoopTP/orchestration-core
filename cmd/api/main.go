@@ -9,15 +9,18 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	runapp "github.com/DaleCoopTP/orchestration-core/internal/application/run"
 	"github.com/DaleCoopTP/orchestration-core/internal/config"
 	"github.com/DaleCoopTP/orchestration-core/internal/httpapi"
+	"github.com/DaleCoopTP/orchestration-core/internal/observability"
 	pgstore "github.com/DaleCoopTP/orchestration-core/internal/postgres"
 	"github.com/DaleCoopTP/orchestration-core/internal/profiles"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -26,7 +29,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Getenv); err != nil {
-		slog.Error("API process stopped", "error", err)
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "api", "outcome", "failed", "safe_code", "operational_error")
 		os.Exit(1)
 	}
 }
@@ -51,9 +54,25 @@ func run(ctx context.Context, lookup func(string) string) error {
 
 	creator := runapp.NewService(registry, pgstore.NewRunCreator(pool), runapp.UUIDv7Source{}, runapp.RandomSeedSource{}, runapp.SystemClock{})
 	api := httpapi.New(processConfig.APIKey, creator, pgstore.NewRunReader(pool), httpapi.UUIDRequestIDs{})
-	admin := httpapi.Admin(func(requestCtx context.Context) bool { return ready(requestCtx, pool, registry) })
-	publicServer := &http.Server{Addr: processConfig.PublicAddr, Handler: api, ReadHeaderTimeout: 5 * time.Second}
+	metricRegistry := prometheus.NewRegistry()
+	metrics, err := observability.NewMetrics(metricRegistry, "api")
+	if err != nil {
+		return errors.New("observability configuration is invalid")
+	}
+	logger := observability.NewLogger(slog.New(slog.NewJSONHandler(os.Stderr, nil)), "api", "api")
+	var live atomic.Bool
+	live.Store(true)
+	defer live.Store(false)
+	readiness := func(requestCtx context.Context) bool {
+		isReady := live.Load() && ctx.Err() == nil && requestCtx.Err() == nil && ready(requestCtx, pool, registry)
+		metrics.SetReady("api", isReady)
+		return isReady
+	}
+	admin := observability.InstrumentHTTP(httpapi.AdminWithMetrics(readiness, metricRegistry), metrics, logger)
+	publicServer := &http.Server{Addr: processConfig.PublicAddr, Handler: observability.InstrumentHTTP(api, metrics, logger), ReadHeaderTimeout: 5 * time.Second}
 	adminServer := &http.Server{Addr: processConfig.AdminAddr, Handler: admin, ReadHeaderTimeout: 5 * time.Second}
+	metrics.SetReady("api", true)
+	defer metrics.SetReady("api", false)
 	return serve(ctx, publicServer, adminServer)
 }
 

@@ -76,6 +76,7 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertDialogueProcessing(t, ctx, pool)
 	assertJudgeProcessing(t, ctx, pool)
 	assertFinalization(t, ctx, pool)
+	assertObservabilitySampler(t, ctx, pool)
 
 	if err := pgstore.Down(ctx, databaseURL); err != nil {
 		t.Fatalf("migrate down: %v", err)
@@ -88,6 +89,27 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	}
 	assertVersionAndReadiness(t, ctx, pool, pgstore.ExpectedSchemaVersion, true)
 	assertTableSet(t, ctx, pool)
+}
+
+func assertObservabilitySampler(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	snapshot, err := pgstore.NewSamplerStore(pool).Sample(ctx)
+	if err != nil {
+		t.Fatalf("sample observability counts: %v", err)
+	}
+	if len(snapshot.Tasks) == 0 || len(snapshot.Runs) == 0 {
+		t.Fatalf("empty observability sample: %#v", snapshot)
+	}
+	for _, count := range snapshot.Tasks {
+		if count.Kind != "dialogue" && count.Kind != "judge" || count.Status != "pending" && count.Status != "leased" && count.Status != "done" && count.Status != "failed" && count.Status != "dead_letter" || count.Count < 0 {
+			t.Fatalf("unsafe task sample: %#v", count)
+		}
+	}
+	for _, count := range snapshot.Runs {
+		if count.Status != "running" && count.Status != "aggregating" && count.Status != "completed" && count.Status != "failed" || count.Count < 0 {
+			t.Fatalf("unsafe run sample: %#v", count)
+		}
+	}
 }
 
 func assertConstraints(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
