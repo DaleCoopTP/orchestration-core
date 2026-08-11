@@ -70,6 +70,7 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertTableSet(t, ctx, pool)
 	assertConstraints(t, ctx, pool)
 	assertTransactionRollback(t, ctx, pool)
+	assertRunCreation(t, ctx, pool)
 
 	if err := pgstore.Down(ctx, databaseURL); err != nil {
 		t.Fatalf("migrate down: %v", err)
