@@ -7,6 +7,9 @@ var (
 	ErrProfileNotFound     = errors.New("run profile not found")
 	ErrInvalidProfile      = errors.New("invalid run profile")
 	ErrIdempotencyConflict = errors.New("idempotency conflict")
+	ErrRunNotFound         = errors.New("run not found")
+	ErrResultNotReady      = errors.New("run result is not ready")
+	ErrResultInconsistent  = errors.New("run result is inconsistent")
 )
 
 type ErrorKind string

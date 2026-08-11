@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	runapp "github.com/DaleCoopTP/orchestration-core/internal/application/run"
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
+	"github.com/DaleCoopTP/orchestration-core/internal/httpapi"
 	pgstore "github.com/DaleCoopTP/orchestration-core/internal/postgres"
 	"github.com/DaleCoopTP/orchestration-core/internal/profiles"
 	"github.com/google/uuid"
@@ -97,6 +101,35 @@ func assertRunCreation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	assertConcurrentSameCommand(t, ctx, newContendedService, command("concurrent-same-key", 2), pool)
 	assertConcurrentDifferentCommands(t, ctx, newContendedService, command("concurrent-diff-key", 1), command("concurrent-diff-key", 3), pool)
 	assertCreateRollback(t, ctx, pool, registry, seeds, clock, profile)
+	assertAuthenticatedAPIFlow(t, ctx, pool, registry, profile)
+}
+
+func assertAuthenticatedAPIFlow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, registry *profiles.Registry, profile domain.RunProfile) {
+	t.Helper()
+	service := runapp.NewService(registry, pgstore.NewRunCreator(pool), &integrationIDs{offset: 2_000_000}, &integrationSeeds{}, integrationClock{value: time.Date(2026, 8, 11, 14, 0, 0, 0, time.UTC)})
+	handler := httpapi.New("0123456789abcdef0123456789abcdef", service, pgstore.NewRunReader(pool), httpapi.UUIDRequestIDs{})
+	createRequest := httptest.NewRequest(http.MethodPost, "/v1/runs", strings.NewReader(`{"profile":{"key":"synthetic-echo","version":"1"},"sample_count":1}`)).WithContext(ctx)
+	createRequest.Header.Set("X-API-Key", "0123456789abcdef0123456789abcdef")
+	createRequest.Header.Set("Idempotency-Key", "http-flow-key")
+	createRequest.Header.Set("Content-Type", "application/json")
+	createResponse := httptest.NewRecorder()
+	handler.ServeHTTP(createResponse, createRequest)
+	if createResponse.Code != http.StatusAccepted {
+		t.Fatalf("HTTP create status = %d body = %s", createResponse.Code, createResponse.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createResponse.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode HTTP create response: %v", err)
+	}
+	statusRequest := httptest.NewRequest(http.MethodGet, "/v1/runs/"+created.ID, nil).WithContext(ctx)
+	statusRequest.Header.Set("X-API-Key", "0123456789abcdef0123456789abcdef")
+	statusResponse := httptest.NewRecorder()
+	handler.ServeHTTP(statusResponse, statusRequest)
+	if statusResponse.Code != http.StatusOK || !strings.Contains(statusResponse.Body.String(), `"sample_count":1`) {
+		t.Fatalf("HTTP status response = %d body = %s", statusResponse.Code, statusResponse.Body.String())
+	}
 }
 
 func assertPersistedGraph(
