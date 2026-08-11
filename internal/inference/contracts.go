@@ -26,6 +26,7 @@ var (
 	ErrInvalidRemote       = errors.New("invalid remote inference response")
 	ErrResponseTooLarge    = errors.New("inference response too large")
 	ErrRemoteFailure       = errors.New("inference remote failure")
+	ErrRemoteRejected      = errors.New("inference remote request rejected")
 	ErrTimeout             = errors.New("inference timeout")
 	ErrCancelled           = errors.New("inference cancelled")
 	ErrConfiguration       = errors.New("inference configuration error")

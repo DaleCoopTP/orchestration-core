@@ -1,0 +1,33 @@
+package config
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestWorkerConfigurationIsRoleAwareAndExplicit(t *testing.T) {
+	values := map[string]string{
+		"DATABASE_URL": "postgres://example.invalid/orchestration", "WORKER_ID": "worker-1",
+		"WORKER_POLL_INTERVAL": "250ms", "WORKER_DRAIN_TIMEOUT": "10s",
+		"SIMULATOR_ADAPTER_MODE": "deterministic", "CLIENT_ADAPTER_MODE": "deterministic",
+		"JUDGE_ADAPTER_MODE": "deterministic",
+	}
+	lookup := func(name string) string { return values[name] }
+	for _, role := range []string{"dialogue", "judge", "maintenance", "all"} {
+		if _, err := WorkerFromEnvironment(lookup, role); err != nil {
+			t.Fatalf("WorkerFromEnvironment(%s): %v", role, err)
+		}
+	}
+	for _, role := range []string{"", "unknown"} {
+		if _, err := WorkerFromEnvironment(lookup, role); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+			t.Fatalf("role %q error = %v", role, err)
+		}
+	}
+	delete(values, "JUDGE_ADAPTER_MODE")
+	if _, err := WorkerFromEnvironment(lookup, "judge"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+		t.Fatalf("missing judge adapter error = %v", err)
+	}
+	if _, err := WorkerFromEnvironment(lookup, "maintenance"); err != nil {
+		t.Fatalf("maintenance unexpectedly requires adapter: %v", err)
+	}
+}

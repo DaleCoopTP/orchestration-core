@@ -61,24 +61,37 @@ type Committer interface {
 	CommitDialogue(context.Context, Success) error
 }
 
+type SimulatorResolver interface {
+	ResolveSimulator(string) (inference.Simulator, bool)
+}
+
+type StaticSimulatorResolver struct {
+	Mode      string
+	Simulator inference.Simulator
+}
+
+func (r StaticSimulatorResolver) ResolveSimulator(mode string) (inference.Simulator, bool) {
+	return r.Simulator, r.Simulator != nil && mode == r.Mode
+}
+
 type IDSource interface{ NewID() (uuid.UUID, error) }
 type Clock interface{ Now() time.Time }
 
 type Service struct {
-	loader    ContextLoader
-	committer Committer
-	simulator inference.Simulator
-	client    inference.ClientBot
-	ids       IDSource
-	clock     Clock
+	loader     ContextLoader
+	committer  Committer
+	simulators SimulatorResolver
+	client     inference.ClientBot
+	ids        IDSource
+	clock      Clock
 }
 
-func NewService(loader ContextLoader, committer Committer, simulator inference.Simulator, client inference.ClientBot, ids IDSource, clock Clock) *Service {
-	return &Service{loader: loader, committer: committer, simulator: simulator, client: client, ids: ids, clock: clock}
+func NewService(loader ContextLoader, committer Committer, simulators SimulatorResolver, client inference.ClientBot, ids IDSource, clock Clock) *Service {
+	return &Service{loader: loader, committer: committer, simulators: simulators, client: client, ids: ids, clock: clock}
 }
 
 func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
-	if s == nil || s.loader == nil || s.committer == nil || s.simulator == nil || s.client == nil || s.ids == nil || s.clock == nil {
+	if s == nil || s.loader == nil || s.committer == nil || s.simulators == nil || s.client == nil || s.ids == nil || s.clock == nil {
 		return ErrStorage
 	}
 	now := s.clock.Now()
@@ -93,6 +106,10 @@ func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
 	if err != nil {
 		return permanent("invalid_context")
 	}
+	simulator, supported := s.simulators.ResolveSimulator(profile.Simulator().Mode)
+	if !supported || simulator == nil {
+		return permanent("unsupported_simulator_mode")
+	}
 	dialogueID, err := s.ids.NewID()
 	if err != nil || dialogueID == uuid.Nil {
 		return fmt.Errorf("generate dialogue identity: %w", ErrStorage)
@@ -102,7 +119,7 @@ func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
 		return fmt.Errorf("generate judge task identity: %w", ErrStorage)
 	}
 
-	pairs, stopReason, err := s.turnLoop(ctx, loaded, profile, dialogueID)
+	pairs, stopReason, err := s.turnLoop(ctx, loaded, profile, dialogueID, simulator)
 	if err != nil {
 		return err
 	}
@@ -150,7 +167,7 @@ func validateContext(lease queue.Lease, loaded Context, now time.Time) (domain.R
 	return profile, nil
 }
 
-func (s *Service) turnLoop(ctx context.Context, loaded Context, profile domain.RunProfile, dialogueID uuid.UUID) ([]TranscriptPair, domain.StopReason, error) {
+func (s *Service) turnLoop(ctx context.Context, loaded Context, profile domain.RunProfile, dialogueID uuid.UUID, simulator inference.Simulator) ([]TranscriptPair, domain.StopReason, error) {
 	policy := profile.StopPolicy()
 	pairs := make([]TranscriptPair, 0, policy.MaxTurnPairs())
 	prior := make([]inference.TurnPair, 0, policy.MaxTurnPairs())
@@ -162,7 +179,7 @@ func (s *Service) turnLoop(ctx context.Context, loaded Context, profile domain.R
 			SimulatorConfig: profile.Simulator().Configuration, ItemSeed: inference.NewItemSeed(loaded.ItemSeed),
 			PriorPairs: append([]inference.TurnPair(nil), prior...), ClientMessage: previousClient,
 		}
-		simulatorResponse, err := s.simulator.Simulate(ctx, simulatorRequest)
+		simulatorResponse, err := simulator.Simulate(ctx, simulatorRequest)
 		if err != nil {
 			return nil, "", classifyInference(err)
 		}

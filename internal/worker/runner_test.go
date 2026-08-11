@@ -107,6 +107,39 @@ func TestRunnerStopsHeartbeatWhenHandlerCompletes(t *testing.T) {
 	}
 }
 
+func TestRunnerDrainTimeoutCancelsActiveHandler(t *testing.T) {
+	policy := recovery.DefaultPolicy()
+	policy.PoolSize = 1
+	store := &fakeStore{leases: []queue.Lease{testLease(1)}}
+	tickers := newFakeTickerFactory()
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	handler := HandlerFunc(func(ctx context.Context, _ queue.Lease) error {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return ctx.Err()
+	})
+	runner := newTestRunner(t, policy, tickers, store, handler)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx) }()
+	poll := <-tickers.created
+	poll.tick <- time.Now()
+	<-started
+	heartbeat := <-tickers.created
+	cancel()
+	drain := <-tickers.created
+	drain.tick <- time.Now()
+	<-canceled
+	if err := <-done; err != nil {
+		t.Fatalf("bounded shutdown error = %v", err)
+	}
+	if !poll.wasStopped() || !heartbeat.wasStopped() || !drain.wasStopped() {
+		t.Fatal("poll, heartbeat, or drain timer leaked")
+	}
+}
+
 func TestRunnerTreatsHandlerLeaseLossAsCompletedAttempt(t *testing.T) {
 	policy := recovery.DefaultPolicy()
 	tickers := newFakeTickerFactory()
@@ -122,7 +155,7 @@ func newTestRunner(t *testing.T, policy recovery.Policy, tickers *fakeTickerFact
 	t.Helper()
 	runner, err := NewRunner(
 		queue.Dialogue, "test-worker", policy, recovery.NoJitter{}, fixedClock{now: time.Now()},
-		tickers, store, fakeResolver{}, handler, time.Second,
+		tickers, tickers, store, fakeResolver{}, handler, time.Second, 10*time.Second,
 	)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
@@ -172,6 +205,12 @@ func (f *fakeTickerFactory) NewTicker(time.Duration) Ticker {
 	ticker := newFakeTicker()
 	f.created <- ticker
 	return ticker
+}
+
+func (f *fakeTickerFactory) NewTimer(time.Duration) Timer {
+	timer := newFakeTicker()
+	f.created <- timer
+	return timer
 }
 
 type fakeStore struct {

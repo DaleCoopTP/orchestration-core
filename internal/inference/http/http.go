@@ -129,8 +129,11 @@ func (a Adapter) call(ctx context.Context, in, out any) error {
 	if int64(len(data)) > a.config.BodyLimit {
 		return inference.ErrResponseTooLarge
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		return inference.ErrRemoteFailure
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return inference.ErrRemoteRejected
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

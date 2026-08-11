@@ -12,7 +12,6 @@ import (
 	"time"
 
 	appdialogue "github.com/DaleCoopTP/orchestration-core/internal/application/dialogue"
-	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
 	pgstore "github.com/DaleCoopTP/orchestration-core/internal/postgres"
 	"github.com/DaleCoopTP/orchestration-core/internal/profiles"
@@ -58,7 +57,8 @@ func assertDialogueProcessing(t *testing.T, ctx context.Context, pool *pgxpool.P
 		store := pgstore.NewDialogueStore(pool)
 		dialogueID, judgeID := uuid.New(), uuid.New()
 		events := []string{}
-		service := appdialogue.NewService(store, store, stoppingAdapters{&events}, stoppingAdapters{&events}, &dialogueIDs{values: []uuid.UUID{dialogueID, judgeID}}, dialogueClock{now.Add(time.Second)})
+		adapters := stoppingAdapters{&events}
+		service := appdialogue.NewService(store, store, appdialogue.StaticSimulatorResolver{Mode: "deterministic", Simulator: adapters}, adapters, &dialogueIDs{values: []uuid.UUID{dialogueID, judgeID}}, dialogueClock{now.Add(time.Second)})
 		if err := service.Handle(ctx, lease); err != nil {
 			t.Fatalf("Handle() = %v", err)
 		}
@@ -173,7 +173,7 @@ func dialogueSuccess(t *testing.T, lease queue.Lease, dialogueID, judgeID uuid.U
 	if err != nil {
 		t.Fatal(err)
 	}
-	return appdialogue.Success{Lease: lease, DialogueID: dialogueID, JudgeTaskID: judgeID, TranscriptVersion: appdialogue.TranscriptVersionV1, Transcript: encoded, TranscriptDigest: digest, StopReason: domain.StopReasonTurnCap, CompletedPairs: 1, CompletedAt: completed}
+	return appdialogue.Success{Lease: lease, DialogueID: dialogueID, JudgeTaskID: judgeID, TranscriptVersion: appdialogue.TranscriptVersionV1, Transcript: encoded, TranscriptDigest: digest, StopReason: "synthetic_complete", CompletedPairs: 1, CompletedAt: completed}
 }
 
 func assertDialogueBaseState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lease queue.Lease, wantDialogues, wantJudges int) {

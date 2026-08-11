@@ -24,6 +24,15 @@ type TickerFactory interface {
 	NewTicker(time.Duration) Ticker
 }
 
+type Timer interface {
+	C() <-chan time.Time
+	Stop()
+}
+
+type TimerFactory interface {
+	NewTimer(time.Duration) Timer
+}
+
 type ClaimHeartbeatStore interface {
 	Claim(context.Context, queue.ClaimRequest) (queue.Lease, bool, error)
 	Heartbeat(context.Context, queue.HeartbeatRequest) (time.Time, error)
@@ -42,16 +51,18 @@ type HandlerFunc func(context.Context, queue.Lease) error
 func (f HandlerFunc) Handle(ctx context.Context, lease queue.Lease) error { return f(ctx, lease) }
 
 type Runner struct {
-	kind       queue.Kind
-	workerID   string
-	policy     recovery.Policy
-	jitter     recovery.JitterSource
-	clock      Clock
-	tickers    TickerFactory
-	store      ClaimHeartbeatStore
-	resolver   FailureResolver
-	handler    Handler
-	pollPeriod time.Duration
+	kind         queue.Kind
+	workerID     string
+	policy       recovery.Policy
+	jitter       recovery.JitterSource
+	clock        Clock
+	tickers      TickerFactory
+	timers       TimerFactory
+	store        ClaimHeartbeatStore
+	resolver     FailureResolver
+	handler      Handler
+	pollPeriod   time.Duration
+	drainTimeout time.Duration
 }
 
 func NewRunner(
@@ -61,19 +72,22 @@ func NewRunner(
 	jitter recovery.JitterSource,
 	clock Clock,
 	tickers TickerFactory,
+	timers TimerFactory,
 	store ClaimHeartbeatStore,
 	resolver FailureResolver,
 	handler Handler,
 	pollPeriod time.Duration,
+	drainTimeout time.Duration,
 ) (*Runner, error) {
 	identityProbe := queue.ClaimRequest{Kind: kind, WorkerID: workerID, Now: time.Unix(1, 0), LeaseDuration: policy.TaskLease}
 	if identityProbe.Validate() != nil || policy.Validate() != nil || jitter == nil || clock == nil ||
-		tickers == nil || store == nil || resolver == nil || handler == nil || pollPeriod <= 0 {
+		tickers == nil || timers == nil || store == nil || resolver == nil || handler == nil || pollPeriod <= 0 || drainTimeout <= 0 {
 		return nil, recovery.ErrInvalidPolicy
 	}
 	return &Runner{
 		kind: kind, workerID: workerID, policy: policy, jitter: jitter, clock: clock,
-		tickers: tickers, store: store, resolver: resolver, handler: handler, pollPeriod: pollPeriod,
+		tickers: tickers, timers: timers, store: store, resolver: resolver, handler: handler,
+		pollPeriod: pollPeriod, drainTimeout: drainTimeout,
 	}, nil
 }
 
@@ -81,26 +95,51 @@ func (r *Runner) Run(ctx context.Context) error {
 	poll := r.tickers.NewTicker(r.pollPeriod)
 	defer poll.Stop()
 	completed := make(chan error, r.policy.PoolSize)
+	handlerCtx, cancelHandlers := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelHandlers()
 	active := 0
 	stopping := false
 	var operationalErr error
+	var drain Timer
+	var drainC <-chan time.Time
+	ctxDone := ctx.Done()
+	beginStopping := func() {
+		if stopping {
+			return
+		}
+		stopping = true
+		ctxDone = nil
+		poll.Stop()
+		if active > 0 {
+			drain = r.timers.NewTimer(r.drainTimeout)
+			drainC = drain.C()
+		}
+	}
+	defer func() {
+		if drain != nil {
+			drain.Stop()
+		}
+	}()
 
 	for {
 		if stopping && active == 0 {
 			return operationalErr
 		}
 		select {
-		case <-ctx.Done():
-			stopping = true
+		case <-ctxDone:
+			beginStopping()
+		case <-drainC:
+			drainC = nil
+			cancelHandlers()
 		case err := <-completed:
 			active--
 			if err != nil && operationalErr == nil {
 				operationalErr = ErrOperational
-				stopping = true
+				beginStopping()
 			}
 		case <-poll.C():
 			if stopping || ctx.Err() != nil {
-				stopping = true
+				beginStopping()
 				continue
 			}
 			for active < r.policy.PoolSize && ctx.Err() == nil {
@@ -110,14 +149,14 @@ func (r *Runner) Run(ctx context.Context) error {
 				})
 				if err != nil {
 					operationalErr = ErrOperational
-					stopping = true
+					beginStopping()
 					break
 				}
 				if !found {
 					break
 				}
 				active++
-				go func() { completed <- r.runLease(context.WithoutCancel(ctx), lease) }()
+				go func() { completed <- r.runLease(handlerCtx, lease) }()
 			}
 		}
 	}
@@ -139,6 +178,9 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 		select {
 		case handlerErr := <-handlerDone:
 			if handlerErr == nil {
+				return nil
+			}
+			if ctx.Err() != nil {
 				return nil
 			}
 			if errors.Is(handlerErr, queue.ErrLeaseLost) {
@@ -194,4 +236,15 @@ type SystemTickerFactory struct{}
 
 func (SystemTickerFactory) NewTicker(interval time.Duration) Ticker {
 	return systemTicker{ticker: time.NewTicker(interval)}
+}
+
+type systemTimer struct{ timer *time.Timer }
+
+func (t systemTimer) C() <-chan time.Time { return t.timer.C }
+func (t systemTimer) Stop()               { t.timer.Stop() }
+
+type SystemTimerFactory struct{}
+
+func (SystemTimerFactory) NewTimer(interval time.Duration) Timer {
+	return systemTimer{timer: time.NewTimer(interval)}
 }

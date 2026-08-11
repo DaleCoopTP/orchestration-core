@@ -3,7 +3,6 @@ package deterministic
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
 )
@@ -28,6 +27,9 @@ func (Adapters) Judge(_ context.Context, q inference.JudgeRequest) (inference.Ju
 	if err := q.Validate(); err != nil {
 		return inference.JudgeResponse{}, err
 	}
-	score := len(q.Transcript) % 101
-	return inference.JudgeResponse{Protocol: q.Protocol, Identity: q.Identity, Verdict: inference.Verdict{Code: fmt.Sprintf("synthetic-%d", score%2), Score: score}}, nil
+	verdict := inference.Verdict{Code: "fail", Score: 0}
+	if len(q.Transcript)%2 == 0 {
+		verdict = inference.Verdict{Code: "pass", Score: 100}
+	}
+	return inference.JudgeResponse{Protocol: q.Protocol, Identity: q.Identity, Verdict: verdict}, nil
 }

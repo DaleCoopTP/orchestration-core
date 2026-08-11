@@ -110,7 +110,7 @@ func TestServiceBuildsCompletePairsWithStableIdentity(t *testing.T) {
 	events := []string{}
 	adapter := &inferenceSpy{stopAt: 3, stopReason: "complete", events: &events}
 	committer := &commitSpy{events: &events}
-	service := NewService(loaderStub{value: loaded}, committer, adapter, adapter, &idStub{values: []uuid.UUID{dialogueID, judgeID}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{dialogueID, judgeID}}, clockStub{testNow})
 	if err := service.Handle(context.Background(), lease); err != nil {
 		t.Fatalf("Handle() error = %v", err)
 	}
@@ -137,7 +137,7 @@ func TestClientFailureDoesNotCommitIncompletePair(t *testing.T) {
 	lease, loaded := validContext(t, profileWithStop(t, 4))
 	adapter := &inferenceSpy{clientErrAt: 2, clientErr: inference.ErrRemoteFailure}
 	committer := &commitSpy{}
-	service := NewService(loaderStub{value: loaded}, committer, adapter, adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
 	err := service.Handle(context.Background(), lease)
 	failure, ok := recovery.AsHandlerFailure(err)
 	if !ok || failure.Retryability() != recovery.Retryable || len(committer.calls) != 0 || len(adapter.sim[1].PriorPairs) != 1 {
@@ -158,7 +158,7 @@ func TestStopPrecedenceAndCapAfterCompletePair(t *testing.T) {
 			lease, loaded := validContext(t, profileWithStop(t, 1))
 			adapter := &inferenceSpy{stopAt: test.stopAt, stopReason: string(test.reason)}
 			committer := &commitSpy{}
-			service := NewService(loaderStub{value: loaded}, committer, adapter, adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+			service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
 			if err := service.Handle(context.Background(), lease); err != nil {
 				t.Fatalf("Handle() = %v", err)
 			}
@@ -173,15 +173,34 @@ func TestContextMismatchAndIDFailurePrecedeExternalCalls(t *testing.T) {
 	lease, loaded := validContext(t, profileWithStop(t, 1))
 	loaded.LeaseToken++
 	adapter := &inferenceSpy{}
-	service := NewService(loaderStub{value: loaded}, &commitSpy{}, adapter, adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
 	if failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease)); !ok || failure.Retryability() != recovery.Permanent || len(adapter.sim) != 0 {
 		t.Fatalf("context mismatch was not permanent/pre-call")
 	}
 	lease, loaded = validContext(t, profileWithStop(t, 1))
 	ids := &idStub{values: []uuid.UUID{uuid.New()}, errAt: 1}
-	service = NewService(loaderStub{value: loaded}, &commitSpy{}, adapter, adapter, ids, clockStub{testNow})
+	service = NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, ids, clockStub{testNow})
 	if err := service.Handle(context.Background(), lease); !errors.Is(err, ErrStorage) || len(adapter.sim) != 0 {
 		t.Fatalf("ID failure = %v", err)
+	}
+}
+
+func TestUnsupportedAuthoritativeSimulatorModeIsPermanent(t *testing.T) {
+	profile := profiles.SyntheticEchoProfile()
+	unsupported, err := domain.NewRunProfile(
+		profile.Identity(), profile.Scenario(),
+		domain.SimulatorSpec{Mode: "http", Configuration: profile.Simulator().Configuration},
+		profile.Judge(), profile.StopPolicy(), profile.ProtocolVersions(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, loaded := validContext(t, unsupported)
+	adapter := &inferenceSpy{}
+	service := NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
+	if !ok || failure.Retryability() != recovery.Permanent || len(adapter.sim) != 0 {
+		t.Fatalf("unsupported mode outcome = %v, calls=%d", failure, len(adapter.sim))
 	}
 }
 
@@ -204,7 +223,7 @@ func TestOversizedTranscriptIsPermanentAndNotCommitted(t *testing.T) {
 	lease, loaded := validContext(t, profileWithStop(t, 5))
 	adapter := &inferenceSpy{message: string(bytes.Repeat([]byte("x"), 8<<10))}
 	committer := &commitSpy{}
-	service := NewService(loaderStub{value: loaded}, committer, adapter, adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
 	failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
 	if !ok || failure.Retryability() != recovery.Permanent || len(committer.calls) != 0 {
 		t.Fatalf("oversized outcome = %v, commits=%d", failure, len(committer.calls))
@@ -226,6 +245,10 @@ func TestTranscriptCanonicalDigestIsDeterministic(t *testing.T) {
 	if !bytes.Equal(a, b) || da != db || string(a) != `{"schema":"dialogue-transcript/v1","pairs":[{"turn":1,"simulator_message":"s","client_message":"c"}]}` {
 		t.Fatalf("canonical = %s", a)
 	}
+}
+
+func testSimulator(adapter inference.Simulator) StaticSimulatorResolver {
+	return StaticSimulatorResolver{Mode: "deterministic", Simulator: adapter}
 }
 
 func validContext(t *testing.T, profile domain.RunProfile) (queue.Lease, Context) {

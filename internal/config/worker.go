@@ -1,0 +1,100 @@
+package config
+
+import (
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/DaleCoopTP/orchestration-core/internal/worker"
+)
+
+var ErrInvalidWorkerConfiguration = errors.New("invalid worker configuration")
+
+type InferenceAdapter struct {
+	Mode       string
+	Endpoint   string
+	ReplayFile string
+	Credential string
+}
+
+type Worker struct {
+	DatabaseURL  string
+	Role         worker.Role
+	WorkerID     string
+	PollInterval time.Duration
+	DrainTimeout time.Duration
+	Simulator    InferenceAdapter
+	Client       InferenceAdapter
+	Judge        InferenceAdapter
+}
+
+func WorkerFromEnvironment(lookup func(string) string, roleValue string) (Worker, error) {
+	if lookup == nil {
+		return Worker{}, ErrInvalidWorkerConfiguration
+	}
+	role, err := worker.ParseRole(strings.TrimSpace(roleValue))
+	if err != nil {
+		return Worker{}, ErrInvalidWorkerConfiguration
+	}
+	poll, err := time.ParseDuration(strings.TrimSpace(lookup("WORKER_POLL_INTERVAL")))
+	if err != nil {
+		return Worker{}, ErrInvalidWorkerConfiguration
+	}
+	drain, err := time.ParseDuration(strings.TrimSpace(lookup("WORKER_DRAIN_TIMEOUT")))
+	if err != nil {
+		return Worker{}, ErrInvalidWorkerConfiguration
+	}
+	credential := lookup("INFERENCE_CREDENTIAL")
+	config := Worker{
+		DatabaseURL: strings.TrimSpace(lookup("DATABASE_URL")), Role: role,
+		WorkerID: strings.TrimSpace(lookup("WORKER_ID")), PollInterval: poll, DrainTimeout: drain,
+		Simulator: adapterFromEnvironment(lookup, "SIMULATOR", credential),
+		Client:    adapterFromEnvironment(lookup, "CLIENT", credential),
+		Judge:     adapterFromEnvironment(lookup, "JUDGE", credential),
+	}
+	if err := config.Validate(); err != nil {
+		return Worker{}, err
+	}
+	return config, nil
+}
+
+func adapterFromEnvironment(lookup func(string) string, prefix, credential string) InferenceAdapter {
+	return InferenceAdapter{
+		Mode:       strings.TrimSpace(lookup(prefix + "_ADAPTER_MODE")),
+		Endpoint:   strings.TrimSpace(lookup(prefix + "_ENDPOINT")),
+		ReplayFile: strings.TrimSpace(lookup(prefix + "_REPLAY_FILE")),
+		Credential: credential,
+	}
+}
+
+func (c Worker) Validate() error {
+	if c.DatabaseURL == "" || c.WorkerID == "" || c.WorkerID != strings.TrimSpace(c.WorkerID) ||
+		len(c.WorkerID) > 256 || !utf8.ValidString(c.WorkerID) || c.PollInterval <= 0 || c.DrainTimeout <= 0 {
+		return ErrInvalidWorkerConfiguration
+	}
+	if _, err := worker.ParseRole(string(c.Role)); err != nil {
+		return ErrInvalidWorkerConfiguration
+	}
+	if (c.Role == worker.RoleDialogue || c.Role == worker.RoleAll) &&
+		(!validAdapter(c.Simulator) || !validAdapter(c.Client)) {
+		return ErrInvalidWorkerConfiguration
+	}
+	if (c.Role == worker.RoleJudge || c.Role == worker.RoleAll) && !validAdapter(c.Judge) {
+		return ErrInvalidWorkerConfiguration
+	}
+	return nil
+}
+
+func validAdapter(adapter InferenceAdapter) bool {
+	switch adapter.Mode {
+	case "deterministic":
+		return adapter.Endpoint == "" && adapter.ReplayFile == ""
+	case "http":
+		return adapter.Endpoint != "" && adapter.ReplayFile == ""
+	case "replay":
+		return adapter.Endpoint == "" && adapter.ReplayFile != ""
+	default:
+		return false
+	}
+}

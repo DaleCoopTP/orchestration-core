@@ -45,6 +45,27 @@ func TestRemoteErrorsDoNotLeak(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestRemoteStatusClassification(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		want   error
+	}{
+		{stdhttp.StatusBadRequest, inference.ErrRemoteRejected},
+		{stdhttp.StatusUnauthorized, inference.ErrRemoteRejected},
+		{stdhttp.StatusRequestTimeout, inference.ErrRemoteFailure},
+		{stdhttp.StatusTooManyRequests, inference.ErrRemoteFailure},
+		{stdhttp.StatusServiceUnavailable, inference.ErrRemoteFailure},
+	} {
+		server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, _ *stdhttp.Request) { w.WriteHeader(test.status) }))
+		adapter, _ := adapter.New(adapter.Config{Endpoint: server.URL})
+		_, err := adapter.Reply(context.Background(), request())
+		server.Close()
+		if !errors.Is(err, test.want) {
+			t.Fatalf("status %d error = %v, want %v", test.status, err, test.want)
+		}
+	}
+}
 func TestInvalidAndOversizeResponse(t *testing.T) {
 	server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) { fmt.Fprint(w, `{"unknown":true}`) }))
 	defer server.Close()
