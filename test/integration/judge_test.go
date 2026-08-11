@@ -58,7 +58,7 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			t.Fatalf("stale commit = %v", err)
 		}
 		if _, err := pool.Exec(ctx, `
-			UPDATE tasks SET created_at=clock_timestamp()-interval '2 seconds',
+			UPDATE tasks SET created_at=clock_timestamp()-interval '3 seconds',
 				lease_started_at=clock_timestamp()-interval '2 seconds',
 				lease_expires_at=clock_timestamp()-interval '1 second', updated_at=clock_timestamp()
 			WHERE id=$1

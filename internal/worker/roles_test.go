@@ -39,6 +39,44 @@ func TestRoleCompositionIsolation(t *testing.T) {
 	}
 }
 
+func TestCompositeStopsAllChildrenOnCancellation(t *testing.T) {
+	started := make(chan string, 2)
+	stopped := make(chan string, 2)
+	composite, err := Composite(blockingSupervisor{"reaper", started, stopped}, blockingSupervisor{"scanner", started, stopped})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- composite.Run(ctx) }()
+	for range 2 {
+		<-started
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for range 2 {
+		seen[<-stopped] = true
+	}
+	if !seen["reaper"] || !seen["scanner"] {
+		t.Fatalf("stopped = %v", seen)
+	}
+}
+
+type blockingSupervisor struct {
+	name             string
+	started, stopped chan string
+}
+
+func (s blockingSupervisor) Run(ctx context.Context) error {
+	s.started <- s.name
+	<-ctx.Done()
+	s.stopped <- s.name
+	return nil
+}
+
 type roleCounts struct {
 	mu     sync.Mutex
 	values map[string]int

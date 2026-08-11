@@ -75,6 +75,7 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertTaskRecovery(t, ctx, pool)
 	assertDialogueProcessing(t, ctx, pool)
 	assertJudgeProcessing(t, ctx, pool)
+	assertFinalization(t, ctx, pool)
 
 	if err := pgstore.Down(ctx, databaseURL); err != nil {
 		t.Fatalf("migrate down: %v", err)
@@ -112,6 +113,7 @@ func assertConstraints(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	expectViolation(t, ctx, pool, "UPDATE runs SET finalization_attempts = max_finalization_attempts + 1 WHERE id = $1", run1)
 	expectViolation(t, ctx, pool, "UPDATE runs SET finalization_attempts = 1 WHERE id = $1", run1)
 	expectViolation(t, ctx, pool, "UPDATE runs SET finalization_token = 1 WHERE id = $1", run1)
+	expectViolation(t, ctx, pool, "UPDATE runs SET finalization_recovery_token = 1 WHERE id = $1", run1)
 	expectViolation(t, ctx, pool, "UPDATE runs SET finalization_attempts = 1, finalization_token = 1 WHERE id = $1", run1)
 	expectViolation(t, ctx, pool, "UPDATE runs SET status = 'aggregating' WHERE id = $1", run1)
 	expectViolation(t, ctx, pool, "UPDATE runs SET status = 'completed', completed_at = transaction_timestamp(), next_finalization_at = NULL WHERE id = $1", run1)

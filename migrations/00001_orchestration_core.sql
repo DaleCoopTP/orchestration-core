@@ -15,6 +15,7 @@ CREATE TABLE runs (
     finalization_token bigint NOT NULL DEFAULT 0,
     finalization_lease_expires_at timestamptz,
     finalization_attempts integer NOT NULL DEFAULT 0,
+    finalization_recovery_token bigint NOT NULL DEFAULT 0,
     max_finalization_attempts integer NOT NULL DEFAULT 3,
     next_finalization_at timestamptz,
     final_digest bytea,
@@ -45,6 +46,7 @@ CREATE TABLE runs (
         finalization_token >= 0 AND
         finalization_attempts >= 0 AND
         finalization_token = finalization_attempts::bigint AND
+        finalization_recovery_token >= 0 AND
         max_finalization_attempts > 0 AND
         finalization_attempts <= max_finalization_attempts
     ),
@@ -58,7 +60,7 @@ CREATE TABLE runs (
         (completed_at IS NULL OR completed_at >= started_at)
     ),
     CONSTRAINT runs_state_shape CHECK (
-        (status = 'running' AND finalization_attempts = 0 AND completed_at IS NULL AND failure_stage IS NULL AND finalization_worker IS NULL AND next_finalization_at IS NOT NULL AND final_digest IS NULL) OR
+        (status = 'running' AND finalization_attempts = 0 AND finalization_recovery_token = 0 AND completed_at IS NULL AND failure_stage IS NULL AND finalization_worker IS NULL AND next_finalization_at IS NOT NULL AND final_digest IS NULL) OR
         (status = 'aggregating' AND finalization_attempts > 0 AND completed_at IS NULL AND failure_stage IS NULL AND next_finalization_at IS NOT NULL AND final_digest IS NULL) OR
         (status = 'completed' AND finalization_attempts > 0 AND completed_at IS NOT NULL AND failure_stage IS NULL AND finalization_worker IS NULL AND next_finalization_at IS NULL AND final_digest IS NOT NULL) OR
         (status = 'failed' AND finalization_attempts > 0 AND completed_at IS NOT NULL AND failure_stage IS NOT NULL AND finalization_worker IS NULL AND next_finalization_at IS NULL AND final_digest IS NOT NULL)

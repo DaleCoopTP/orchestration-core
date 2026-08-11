@@ -162,10 +162,10 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			})
 			if terminalErr == nil {
 				_, terminalErr = tx.Exec(ctx, `
-					UPDATE run_items SET status = 'failed', failure_stage = 'dialogue',
-						failure_code = 'invalid_response', completed_at = $2
-					WHERE id = $1
-				`, lease.RunItemID, databaseNow)
+						UPDATE run_items SET status = 'failed', failure_stage = 'dialogue',
+							failure_code = 'invalid_response', completed_at = clock_timestamp()
+						WHERE id = $1
+					`, lease.RunItemID)
 			}
 			if terminalErr == nil {
 				terminalErr = tx.Commit(ctx)

@@ -37,6 +37,41 @@ type Components struct {
 	Maintenance Supervisor
 }
 
+type compositeSupervisor struct{ supervisors []Supervisor }
+
+func Composite(supervisors ...Supervisor) (Supervisor, error) {
+	if len(supervisors) == 0 {
+		return nil, ErrInvalidRole
+	}
+	for _, supervisor := range supervisors {
+		if supervisor == nil {
+			return nil, ErrInvalidRole
+		}
+	}
+	return compositeSupervisor{supervisors: append([]Supervisor(nil), supervisors...)}, nil
+}
+
+func (c compositeSupervisor) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, len(c.supervisors))
+	var group sync.WaitGroup
+	for _, supervisor := range c.supervisors {
+		supervisor := supervisor
+		group.Add(1)
+		go func() { defer group.Done(); results <- supervisor.Run(runCtx) }()
+	}
+	first := <-results
+	cancel()
+	for index := 1; index < len(c.supervisors); index++ {
+		if err := <-results; first == nil && err != nil {
+			first = err
+		}
+	}
+	group.Wait()
+	return first
+}
+
 func Select(role Role, components Components) ([]Supervisor, error) {
 	var selected []Supervisor
 	switch role {

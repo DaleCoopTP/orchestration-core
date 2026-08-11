@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	appdialogue "github.com/DaleCoopTP/orchestration-core/internal/application/dialogue"
+	appfinal "github.com/DaleCoopTP/orchestration-core/internal/application/finalization"
 	appjudge "github.com/DaleCoopTP/orchestration-core/internal/application/judge"
 	"github.com/DaleCoopTP/orchestration-core/internal/config"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
@@ -114,7 +115,21 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool) (worker.Components
 		}
 	}
 	if processConfig.Role == worker.RoleMaintenance || processConfig.Role == worker.RoleAll {
-		components.Maintenance, err = recovery.NewSupervisor(policy, recovery.SystemTickerFactory{}, recoveryStore)
+		reaper, supervisorErr := recovery.NewSupervisor(policy, recovery.SystemTickerFactory{}, recoveryStore)
+		if supervisorErr != nil {
+			return worker.Components{}, errors.New("maintenance configuration is invalid")
+		}
+		finalizationPolicy := appfinal.DefaultPolicy()
+		finalizationStore := pgstore.NewFinalizationStore(pool)
+		finalizer, supervisorErr := appfinal.NewService(finalizationStore, finalizationPolicy)
+		if supervisorErr != nil {
+			return worker.Components{}, errors.New("maintenance configuration is invalid")
+		}
+		scanner, supervisorErr := appfinal.NewScanner(finalizationStore, finalizer, finalizationPolicy, processConfig.WorkerID, appfinal.SystemTickerFactory{}, 8)
+		if supervisorErr != nil {
+			return worker.Components{}, errors.New("maintenance configuration is invalid")
+		}
+		components.Maintenance, err = worker.Composite(reaper, scanner)
 		if err != nil {
 			return worker.Components{}, errors.New("maintenance configuration is invalid")
 		}
