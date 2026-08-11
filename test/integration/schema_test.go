@@ -73,6 +73,7 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertRunCreation(t, ctx, pool)
 	assertTaskQueueLifecycle(t, ctx, pool)
 	assertTaskRecovery(t, ctx, pool)
+	assertDialogueProcessing(t, ctx, pool)
 
 	if err := pgstore.Down(ctx, databaseURL); err != nil {
 		t.Fatalf("migrate down: %v", err)

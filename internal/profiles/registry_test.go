@@ -87,3 +87,33 @@ func TestSnapshotIsStableAndComplete(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want %+v", snapshot, want)
 	}
 }
+
+func TestSnapshotStrictRoundTripAndDefensiveCopy(t *testing.T) {
+	encoded, err := MarshalSnapshot(SyntheticEchoProfile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := UnmarshalSnapshot(encoded)
+	if err != nil {
+		t.Fatalf("UnmarshalSnapshot() error = %v", err)
+	}
+	reencoded, err := MarshalSnapshot(profile)
+	if err != nil || !bytes.Equal(encoded, reencoded) {
+		t.Fatalf("round trip = %s / %v", reencoded, err)
+	}
+	reasons := profile.StopPolicy().AcceptedReasons()
+	reasons[0] = "changed"
+	if profile.StopPolicy().AcceptedReasons()[0] == "changed" {
+		t.Fatal("decoded profile exposed mutable stop reasons")
+	}
+	for _, invalid := range [][]byte{
+		append(append([]byte(nil), encoded...), []byte(" {}")...),
+		[]byte(`{"schema_version":"1","unknown":true}`),
+		bytes.Replace(encoded, []byte(`"schema_version":"1"`), []byte(`"schema_version":"2"`), 1),
+		bytes.Replace(encoded, []byte(`"max_turn_pairs":4`), []byte(`"max_turn_pairs":33`), 1),
+	} {
+		if _, err := UnmarshalSnapshot(invalid); !errors.Is(err, ErrInvalidSnapshot) {
+			t.Fatalf("UnmarshalSnapshot(%s) error = %v", invalid, err)
+		}
+	}
+}

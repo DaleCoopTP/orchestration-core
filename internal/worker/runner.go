@@ -141,6 +141,9 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 			if handlerErr == nil {
 				return nil
 			}
+			if errors.Is(handlerErr, queue.ErrLeaseLost) {
+				return nil
+			}
 			failure, ok := recovery.AsHandlerFailure(handlerErr)
 			if !ok {
 				return ErrOperational

@@ -59,6 +59,8 @@ type ProtocolVersions struct {
 
 const SeedDerivationV1 ProtocolVersion = "1"
 
+const MaxDialogueTurnPairsV1 uint64 = 32
+
 func (v ProtocolVersions) Validate() error {
 	for _, value := range []ProtocolVersion{
 		v.ProfileSchema, v.DialogueRequest, v.DialogueReply, v.Transcript,
@@ -94,7 +96,7 @@ type StopPolicy struct {
 }
 
 func NewStopPolicy(maxTurnPairs uint64, accepted []StopReason) (StopPolicy, error) {
-	if maxTurnPairs == 0 {
+	if maxTurnPairs == 0 || maxTurnPairs > MaxDialogueTurnPairsV1 {
 		return StopPolicy{}, invalidValue("max turn pairs")
 	}
 	seen := make(map[StopReason]struct{}, len(accepted))

@@ -1,12 +1,17 @@
 package profiles
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 )
 
 const SnapshotSchemaVersion = "1"
+
+var ErrInvalidSnapshot = errors.New("invalid profile snapshot")
 
 type Snapshot struct {
 	SchemaVersion string            `json:"schema_version"`
@@ -88,4 +93,41 @@ func MarshalSnapshot(profile domain.RunProfile) ([]byte, error) {
 			SeedDerivation: string(protocols.SeedDerivation), ResultSummary: string(protocols.ResultSummary),
 		},
 	})
+}
+
+func UnmarshalSnapshot(data []byte) (domain.RunProfile, error) {
+	var snapshot Snapshot
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&snapshot); err != nil {
+		return domain.RunProfile{}, ErrInvalidSnapshot
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF || snapshot.SchemaVersion != SnapshotSchemaVersion {
+		return domain.RunProfile{}, ErrInvalidSnapshot
+	}
+	reasons := make([]domain.StopReason, len(snapshot.StopPolicy.AcceptedReasons))
+	for index, reason := range snapshot.StopPolicy.AcceptedReasons {
+		reasons[index] = domain.StopReason(reason)
+	}
+	stop, err := domain.NewStopPolicy(snapshot.StopPolicy.MaxTurnPairs, reasons)
+	if err != nil || snapshot.StopPolicy.Precedence != string(domain.StopPrecedenceSimulatorWins) {
+		return domain.RunProfile{}, ErrInvalidSnapshot
+	}
+	profile, err := domain.NewRunProfile(
+		domain.ProfileIdentity{Key: domain.ProfileKey(snapshot.Identity.Key), Version: domain.ProfileVersion(snapshot.Identity.Version)},
+		domain.ScenarioSpec{Specification: snapshot.Scenario.Specification},
+		domain.SimulatorSpec{Mode: snapshot.Simulator.Mode, Configuration: snapshot.Simulator.Configuration},
+		domain.JudgeSpec{Criterion: snapshot.Judge.Criterion, ResponseProtocol: snapshot.Judge.ResponseProtocol, ScoringProtocol: snapshot.Judge.ScoringProtocol},
+		stop,
+		domain.ProtocolVersions{
+			ProfileSchema: domain.ProtocolVersion(snapshot.Protocols.ProfileSchema), DialogueRequest: domain.ProtocolVersion(snapshot.Protocols.DialogueRequest),
+			DialogueReply: domain.ProtocolVersion(snapshot.Protocols.DialogueReply), Transcript: domain.ProtocolVersion(snapshot.Protocols.Transcript),
+			JudgeRequest: domain.ProtocolVersion(snapshot.Protocols.JudgeRequest), JudgeReply: domain.ProtocolVersion(snapshot.Protocols.JudgeReply),
+			SeedDerivation: domain.ProtocolVersion(snapshot.Protocols.SeedDerivation), ResultSummary: domain.ProtocolVersion(snapshot.Protocols.ResultSummary),
+		},
+	)
+	if err != nil || profile.ProtocolVersions().ProfileSchema != domain.ProtocolVersion(SnapshotSchemaVersion) {
+		return domain.RunProfile{}, ErrInvalidSnapshot
+	}
+	return profile, nil
 }

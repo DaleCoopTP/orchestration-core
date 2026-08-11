@@ -107,6 +107,17 @@ func TestRunnerStopsHeartbeatWhenHandlerCompletes(t *testing.T) {
 	}
 }
 
+func TestRunnerTreatsHandlerLeaseLossAsCompletedAttempt(t *testing.T) {
+	policy := recovery.DefaultPolicy()
+	tickers := newFakeTickerFactory()
+	runner := newTestRunner(t, policy, tickers, &fakeStore{}, HandlerFunc(func(context.Context, queue.Lease) error {
+		return queue.ErrLeaseLost
+	}))
+	if err := runner.runLease(context.Background(), testLease(1)); err != nil {
+		t.Fatalf("runLease() error = %v", err)
+	}
+}
+
 func newTestRunner(t *testing.T, policy recovery.Policy, tickers *fakeTickerFactory, store *fakeStore, handler Handler) *Runner {
 	t.Helper()
 	runner, err := NewRunner(

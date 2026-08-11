@@ -56,6 +56,22 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			t.Fatalf("exhausted resolution/error = %q/%v", resolution, err)
 		}
 		assertTerminalTaskAndItem(t, ctx, pool, lease.TaskID, "dead_letter", "dialogue", "temporarily_unavailable")
+		assertNoDialogueArtifacts(t, ctx, pool, lease.RunItemID)
+	})
+
+	t.Run("permanent dialogue failure fails item without artifacts", func(t *testing.T) {
+		resetQueueGraph(t, ctx, pool)
+		insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
+		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "permanent-dialogue-worker", now)
+		failure := handlerFailure(t, recovery.Permanent, domain.FailureStageDialogue, "invalid_context")
+		resolution, err := recoverer.ResolveFailure(ctx, recovery.FailureRequest{
+			Lease: lease, Now: now.Add(time.Second), Failure: failure,
+		})
+		if err != nil || resolution != recovery.ResolutionFailed {
+			t.Fatalf("permanent dialogue resolution/error = %q/%v", resolution, err)
+		}
+		assertTerminalTaskAndItem(t, ctx, pool, lease.TaskID, "failed", "dialogue", "invalid_context")
+		assertNoDialogueArtifacts(t, ctx, pool, lease.RunItemID)
 	})
 
 	t.Run("permanent judge failure fails item", func(t *testing.T) {
@@ -190,6 +206,20 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			t.Fatalf("leased after batch = %d/%v", leased, err)
 		}
 	})
+}
+
+func assertNoDialogueArtifacts(t *testing.T, ctx context.Context, pool *pgxpool.Pool, itemID uuid.UUID) {
+	t.Helper()
+	var dialogues, judges int
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM dialogues WHERE run_item_id = $1),
+			(SELECT count(*) FROM tasks WHERE kind = 'judge' AND run_item_id = $1)
+	`, itemID).Scan(&dialogues, &judges); err != nil {
+		t.Fatal(err)
+	}
+	if dialogues != 0 || judges != 0 {
+		t.Fatalf("dialogue/judge artifacts = %d/%d", dialogues, judges)
+	}
 }
 
 func mustClaim(t *testing.T, ctx context.Context, store *pgstore.TaskQueue, kind queue.Kind, worker string, now time.Time) queue.Lease {
