@@ -29,6 +29,8 @@ func (*TerminalConflictError) Unwrap() error { return ErrTerminalConflict }
 const (
 	Dialogue Kind = "dialogue"
 	Judge    Kind = "judge"
+
+	DefaultMaxAttempts = 3
 )
 
 func (k Kind) Valid() bool { return k == Dialogue || k == Judge }

@@ -9,10 +9,9 @@ import (
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 	"github.com/DaleCoopTP/orchestration-core/internal/profiles"
+	"github.com/DaleCoopTP/orchestration-core/internal/queue"
 	"github.com/google/uuid"
 )
-
-const initialTaskMaxAttempts = 3
 
 type ProfileResolver interface {
 	Resolve(domain.ProfileIdentity) (domain.RunProfile, error)
@@ -148,7 +147,7 @@ func (s *Service) Create(ctx context.Context, command CreateCommand) (CreateResu
 		}
 		items[index] = GraphItem{
 			ItemID: itemID, TaskID: taskID, Ordinal: uint64(index), SampleIndex: entry.SampleIndex,
-			Seed: entry.Seed, MaxAttempts: initialTaskMaxAttempts, NextAttemptAt: now,
+			Seed: entry.Seed, MaxAttempts: queue.DefaultMaxAttempts, NextAttemptAt: now,
 		}
 	}
 	result, err := s.store.CreateGraph(ctx, Graph{
