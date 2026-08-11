@@ -122,6 +122,7 @@ CREATE TABLE tasks (
     leased_worker text,
     lease_started_at timestamptz,
     lease_expires_at timestamptz,
+    terminal_worker text,
     next_attempt_at timestamptz,
     last_error_stage text,
     last_error_code text,
@@ -145,6 +146,7 @@ CREATE TABLE tasks (
         (leased_worker IS NULL AND lease_started_at IS NULL AND lease_expires_at IS NULL) OR
         (leased_worker IS NOT NULL AND btrim(leased_worker) <> '' AND lease_started_at IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_expires_at > lease_started_at)
     ),
+    CONSTRAINT tasks_terminal_worker_value CHECK (terminal_worker IS NULL OR btrim(terminal_worker) <> ''),
     CONSTRAINT tasks_error_pair CHECK (
         (last_error_stage IS NULL AND last_error_code IS NULL) OR
         (
@@ -162,11 +164,11 @@ CREATE TABLE tasks (
         (terminal_at IS NULL OR terminal_at >= created_at)
     ),
     CONSTRAINT tasks_state_shape CHECK (
-        (status = 'pending' AND attempts < max_attempts AND leased_worker IS NULL AND next_attempt_at IS NOT NULL AND terminal_at IS NULL AND terminal_digest IS NULL) OR
-        (status = 'leased' AND attempts > 0 AND lease_token > 0 AND leased_worker IS NOT NULL AND next_attempt_at IS NULL AND terminal_at IS NULL AND terminal_digest IS NULL) OR
-        (status = 'done' AND attempts > 0 AND leased_worker IS NULL AND next_attempt_at IS NULL AND last_error_stage IS NULL AND terminal_at IS NOT NULL AND terminal_digest IS NOT NULL) OR
-        (status = 'failed' AND attempts > 0 AND leased_worker IS NULL AND next_attempt_at IS NULL AND last_error_stage IS NOT NULL AND terminal_at IS NOT NULL AND terminal_digest IS NOT NULL) OR
-        (status = 'dead_letter' AND attempts = max_attempts AND leased_worker IS NULL AND next_attempt_at IS NULL AND last_error_stage IS NOT NULL AND terminal_at IS NOT NULL AND terminal_digest IS NOT NULL)
+        (status = 'pending' AND attempts < max_attempts AND leased_worker IS NULL AND terminal_worker IS NULL AND next_attempt_at IS NOT NULL AND terminal_at IS NULL AND terminal_digest IS NULL) OR
+        (status = 'leased' AND attempts > 0 AND lease_token > 0 AND leased_worker IS NOT NULL AND terminal_worker IS NULL AND next_attempt_at IS NULL AND terminal_at IS NULL AND terminal_digest IS NULL) OR
+        (status = 'done' AND attempts > 0 AND leased_worker IS NULL AND terminal_worker IS NOT NULL AND next_attempt_at IS NULL AND last_error_stage IS NULL AND terminal_at IS NOT NULL AND terminal_digest IS NOT NULL) OR
+        (status = 'failed' AND attempts > 0 AND leased_worker IS NULL AND terminal_worker IS NOT NULL AND next_attempt_at IS NULL AND last_error_stage IS NOT NULL AND terminal_at IS NOT NULL AND terminal_digest IS NOT NULL) OR
+        (status = 'dead_letter' AND attempts = max_attempts AND leased_worker IS NULL AND terminal_worker IS NOT NULL AND next_attempt_at IS NULL AND last_error_stage IS NOT NULL AND terminal_at IS NOT NULL AND terminal_digest IS NOT NULL)
     ),
     CONSTRAINT tasks_run_item_identity_fkey FOREIGN KEY (run_item_id, run_id) REFERENCES run_items(id, run_id) ON DELETE CASCADE,
     UNIQUE (kind, run_item_id),

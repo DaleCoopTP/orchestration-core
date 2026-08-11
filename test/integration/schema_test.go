@@ -71,6 +71,7 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertConstraints(t, ctx, pool)
 	assertTransactionRollback(t, ctx, pool)
 	assertRunCreation(t, ctx, pool)
+	assertTaskQueueLifecycle(t, ctx, pool)
 
 	if err := pgstore.Down(ctx, databaseURL); err != nil {
 		t.Fatalf("migrate down: %v", err)
@@ -277,7 +278,7 @@ func assertValidTaskShapes(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			_, err := pool.Exec(ctx, `
 				UPDATE tasks SET status = 'failed', attempts = 1, lease_token = 1,
 					next_attempt_at = NULL, last_error_stage = 'dialogue', last_error_code = 'invalid',
-					terminal_at = transaction_timestamp(), terminal_digest = $2,
+					terminal_worker = 'worker', terminal_at = transaction_timestamp(), terminal_digest = $2,
 					updated_at = transaction_timestamp()
 				WHERE id = $1
 			`, taskID, hash)
@@ -295,7 +296,7 @@ func assertValidTaskShapes(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			_, err := pool.Exec(ctx, `
 				UPDATE tasks SET status = 'dead_letter', attempts = max_attempts, lease_token = 3,
 					next_attempt_at = NULL, last_error_stage = 'dialogue', last_error_code = 'exhausted',
-					terminal_at = transaction_timestamp(), terminal_digest = $2,
+					terminal_worker = 'worker', terminal_at = transaction_timestamp(), terminal_digest = $2,
 					updated_at = transaction_timestamp()
 				WHERE id = $1
 			`, taskID, hash)
@@ -626,6 +627,7 @@ func completeTask(t *testing.T, ctx context.Context, pool *pgxpool.Pool, taskID 
 	if _, err := pool.Exec(ctx, `
 		UPDATE tasks
 		SET status = 'done', attempts = 1, lease_token = 1, next_attempt_at = NULL,
+			terminal_worker = 'worker',
 			terminal_at = transaction_timestamp(), terminal_digest = $2,
 			updated_at = transaction_timestamp()
 		WHERE id = $1
