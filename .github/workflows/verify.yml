@@ -41,3 +41,25 @@ jobs:
         run: go mod download
       - name: PostgreSQL 16 integration
         run: make test-integration
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      E2E_PROJECT_PREFIX: orchestration-e2e-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.26.5"
+          check-latest: false
+          cache: true
+      - name: Download Go modules
+        run: go mod download
+      - name: Short deterministic E2E
+        run: make test-e2e
+      - name: Clean E2E projects
+        if: always()
+        run: ./test/e2e/cleanup.sh

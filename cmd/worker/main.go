@@ -111,6 +111,11 @@ func parseRole(args []string) (string, error) {
 
 func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observability.Metrics, logger observability.Logger) (worker.Components, error) {
 	policy := recovery.DefaultPolicy()
+	finalizationPolicy := appfinal.DefaultPolicy()
+	if processConfig.LocalTestPolicy == "e2e-fast-v1" {
+		policy = e2eRecoveryPolicy()
+		finalizationPolicy = e2eFinalizationPolicy()
+	}
 	queueStore := pgstore.NewTaskQueue(pool)
 	recoveryStore, err := pgstore.NewTaskRecovery(pool, policy, recovery.NoJitter{})
 	if err != nil {
@@ -153,7 +158,6 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 		if supervisorErr != nil {
 			return worker.Components{}, errors.New("maintenance configuration is invalid")
 		}
-		finalizationPolicy := appfinal.DefaultPolicy()
 		finalizationStore := pgstore.NewFinalizationStore(pool)
 		finalizer, supervisorErr := appfinal.NewService(finalizationStore, finalizationPolicy)
 		if supervisorErr != nil {
@@ -173,6 +177,31 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 		}
 	}
 	return components, nil
+}
+
+func e2eRecoveryPolicy() recovery.Policy {
+	policy := recovery.DefaultPolicy()
+	policy.TaskLease = 4 * time.Second
+	policy.HeartbeatInterval = 500 * time.Millisecond
+	policy.HeartbeatJitter = 0
+	policy.HeartbeatTimeout = 200 * time.Millisecond
+	policy.SafetyMargin = 500 * time.Millisecond
+	policy.ReaperInterval = 200 * time.Millisecond
+	policy.ReclaimGrace = 0
+	policy.DialogueRetryBase = 100 * time.Millisecond
+	policy.JudgeRetryBase = 100 * time.Millisecond
+	policy.RetryCap = 400 * time.Millisecond
+	return policy
+}
+
+func e2eFinalizationPolicy() appfinal.Policy {
+	policy := appfinal.DefaultPolicy()
+	policy.OperationDeadline = 2 * time.Second
+	policy.LeaseDuration = 5 * time.Second
+	policy.ScannerInterval = 100 * time.Millisecond
+	policy.RetryBase = 100 * time.Millisecond
+	policy.RetryCap = 400 * time.Millisecond
+	return policy
 }
 
 func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, handler worker.Handler, metrics *observability.Metrics) (*worker.Runner, error) {

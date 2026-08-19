@@ -21,15 +21,16 @@ type InferenceAdapter struct {
 }
 
 type Worker struct {
-	DatabaseURL  string
-	Role         worker.Role
-	WorkerID     string
-	PollInterval time.Duration
-	DrainTimeout time.Duration
-	AdminAddr    string
-	Simulator    InferenceAdapter
-	Client       InferenceAdapter
-	Judge        InferenceAdapter
+	DatabaseURL     string
+	Role            worker.Role
+	WorkerID        string
+	PollInterval    time.Duration
+	DrainTimeout    time.Duration
+	AdminAddr       string
+	Simulator       InferenceAdapter
+	Client          InferenceAdapter
+	Judge           InferenceAdapter
+	LocalTestPolicy string
 }
 
 func WorkerFromEnvironment(lookup func(string) string, roleValue string) (Worker, error) {
@@ -52,10 +53,11 @@ func WorkerFromEnvironment(lookup func(string) string, roleValue string) (Worker
 	config := Worker{
 		DatabaseURL: strings.TrimSpace(lookup("DATABASE_URL")), Role: role,
 		WorkerID: strings.TrimSpace(lookup("WORKER_ID")), PollInterval: poll, DrainTimeout: drain,
-		AdminAddr: strings.TrimSpace(lookup("WORKER_ADMIN_LISTEN_ADDR")),
-		Simulator: adapterFromEnvironment(lookup, "SIMULATOR", credential),
-		Client:    adapterFromEnvironment(lookup, "CLIENT", credential),
-		Judge:     adapterFromEnvironment(lookup, "JUDGE", credential),
+		AdminAddr:       strings.TrimSpace(lookup("WORKER_ADMIN_LISTEN_ADDR")),
+		Simulator:       adapterFromEnvironment(lookup, "SIMULATOR", credential),
+		Client:          adapterFromEnvironment(lookup, "CLIENT", credential),
+		Judge:           adapterFromEnvironment(lookup, "JUDGE", credential),
+		LocalTestPolicy: strings.TrimSpace(lookup("WORKER_LOCAL_TEST_POLICY")),
 	}
 	if err := config.Validate(); err != nil {
 		return Worker{}, err
@@ -78,6 +80,9 @@ func (c Worker) Validate() error {
 		return ErrInvalidWorkerConfiguration
 	}
 	if _, err := worker.ParseRole(string(c.Role)); err != nil {
+		return ErrInvalidWorkerConfiguration
+	}
+	if c.LocalTestPolicy != "" && c.LocalTestPolicy != "e2e-fast-v1" {
 		return ErrInvalidWorkerConfiguration
 	}
 	if (c.Role == worker.RoleDialogue || c.Role == worker.RoleAll) &&

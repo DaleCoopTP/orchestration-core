@@ -34,3 +34,12 @@ func TestServeReturnsOperationalErrorWhenAdminCannotListen(t *testing.T) {
 	}
 	<-stopped
 }
+
+func TestE2EPoliciesRemainValidAndBounded(t *testing.T) {
+	if err := e2eRecoveryPolicy().Validate(); err != nil {
+		t.Fatalf("recovery policy: %v", err)
+	}
+	if err := e2eFinalizationPolicy().Validate(); err != nil {
+		t.Fatalf("finalization policy: %v", err)
+	}
+}

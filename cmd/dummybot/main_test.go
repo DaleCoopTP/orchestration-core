@@ -56,6 +56,46 @@ func TestHandlerRejectsInvalidAndOversizedRequests(t *testing.T) {
 	}
 }
 
+func TestSyntheticScenariosAreOptInAndIdentityKeyed(t *testing.T) {
+	request := func(h http.Handler, target, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(recorder, r)
+		return recorder
+	}
+	if got := request(handler(), "/v1/test/client?scenario=pass", validRequest); got.Code != http.StatusNotFound {
+		t.Fatalf("default test endpoint status = %d", got.Code)
+	}
+	h := newHandler(true)
+	first := request(h, "/v1/test/client?scenario=retry_once", validRequest)
+	if first.Code != http.StatusServiceUnavailable {
+		t.Fatalf("first retry status = %d", first.Code)
+	}
+	secondBody := strings.Replace(validRequest, `"dialogue_id":"dialogue"`, `"dialogue_id":"new-dialogue"`, 1)
+	second := request(h, "/v1/test/client?scenario=retry_once", secondBody)
+	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), `"dialogue_id":"new-dialogue"`) {
+		t.Fatalf("second retry response = %d %s", second.Code, second.Body.String())
+	}
+}
+
+func TestSyntheticJudgeFailAndInvalidPreserveIdentity(t *testing.T) {
+	const judgeRequest = `{"protocol":"inference/v1","identity":{"run_id":"run","item_id":"item","dialogue_id":"dialogue","turn":0},"criterion":"criterion","response_protocol":"protocol","scoring_protocol":"scoring","transcript":[]}`
+	h := newHandler(true)
+	for _, test := range []struct {
+		scenario string
+		want     string
+	}{{"fail", `"code":"fail","score":0`}, {"invalid", `"code":"pass","score":0`}} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/test/judge?scenario="+test.scenario, strings.NewReader(judgeRequest))
+		request.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.want) || !strings.Contains(recorder.Body.String(), `"run_id":"run"`) {
+			t.Fatalf("%s response = %d %s", test.scenario, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
 func TestRunReturnsInjectedServeFailure(t *testing.T) {
 	called := make(chan struct{})
 	err := run(nil, nil, 1, func() error { close(called); return errors.New("bind failed") })

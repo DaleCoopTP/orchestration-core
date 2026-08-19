@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,6 +23,10 @@ import (
 const bodyLimit int64 = 64 << 10
 
 func handler() http.Handler {
+	return newHandler(false)
+}
+
+func newHandler(syntheticTestMode bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/v1/reply", func(w http.ResponseWriter, r *http.Request) {
@@ -50,17 +55,133 @@ func handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)
 	})
+	if syntheticTestMode {
+		provider := &syntheticProvider{attempts: make(map[string]int)}
+		mux.HandleFunc("/v1/test/client", provider.client)
+		mux.HandleFunc("/v1/test/judge", provider.judge)
+	}
 	return mux
 }
+
+type syntheticProvider struct {
+	mu       sync.Mutex
+	attempts map[string]int
+}
+
+func (p *syntheticProvider) next(kind, scenario string, identity inference.Identity) int {
+	key := kind + "\x00" + scenario + "\x00" + identity.RunID + "\x00" + identity.ItemID
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.attempts[key]++
+	return p.attempts[key]
+}
+
+func syntheticScenario(r *http.Request) (string, bool) {
+	scenario := r.URL.Query().Get("scenario")
+	switch scenario {
+	case "pass", "fail", "retry_once", "always_retryable", "invalid", "block_until_cancelled":
+		return scenario, true
+	default:
+		return "", false
+	}
+}
+
+func decodeSynthetic[T any](w http.ResponseWriter, r *http.Request, out *T) bool {
+	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return false
+	}
+	defer r.Body.Close()
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyLimit))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (p *syntheticProvider) client(w http.ResponseWriter, r *http.Request) {
+	scenario, ok := syntheticScenario(r)
+	if !ok {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	var request inference.ClientRequest
+	if !decodeSynthetic(w, r, &request) {
+		return
+	}
+	if request.Validate() != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	attempt := p.next("client", scenario, request.Identity)
+	if syntheticControl(w, r, scenario, attempt) {
+		return
+	}
+	response, err := (deterministic.Adapters{}).Reply(r.Context(), request)
+	if err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	writeSynthetic(w, response)
+}
+
+func (p *syntheticProvider) judge(w http.ResponseWriter, r *http.Request) {
+	scenario, ok := syntheticScenario(r)
+	if !ok {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	var request inference.JudgeRequest
+	if !decodeSynthetic(w, r, &request) {
+		return
+	}
+	if request.Validate() != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	attempt := p.next("judge", scenario, request.Identity)
+	if syntheticControl(w, r, scenario, attempt) {
+		return
+	}
+	verdict := inference.Verdict{Code: "pass", Score: 100}
+	if scenario == "fail" {
+		verdict = inference.Verdict{Code: "fail", Score: 0}
+	}
+	if scenario == "invalid" {
+		verdict = inference.Verdict{Code: "pass", Score: 0}
+	}
+	writeSynthetic(w, inference.JudgeResponse{Protocol: request.Protocol, Identity: request.Identity, Verdict: verdict})
+}
+
+func syntheticControl(w http.ResponseWriter, r *http.Request, scenario string, attempt int) bool {
+	if scenario == "always_retryable" || (scenario == "retry_once" && attempt == 1) {
+		http.Error(w, "synthetic unavailable", http.StatusServiceUnavailable)
+		return true
+	}
+	if scenario == "block_until_cancelled" && attempt == 1 {
+		<-r.Context().Done()
+		return true
+	}
+	return false
+}
+
+func writeSynthetic(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
 func main() {
 	addr := flag.String("listen", ":8081", "listen address")
 	shutdown := flag.Duration("shutdown-timeout", 5*time.Second, "shutdown timeout")
+	syntheticTestMode := flag.Bool("synthetic-test-mode", false, "enable local synthetic test scenarios")
 	flag.Parse()
 	if *shutdown <= 0 {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "dummybot", "outcome", "failed", "safe_code", "configuration_error")
 		os.Exit(1)
 	}
-	server := &http.Server{Addr: *addr, Handler: handler(), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: *addr, Handler: newHandler(*syntheticTestMode), ReadHeaderTimeout: 5 * time.Second}
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(done)

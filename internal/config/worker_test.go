@@ -36,4 +36,13 @@ func TestWorkerConfigurationIsRoleAwareAndExplicit(t *testing.T) {
 	if _, err := WorkerFromEnvironment(lookup, "maintenance"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
 		t.Fatalf("missing worker admin address error = %v", err)
 	}
+	values["WORKER_ADMIN_LISTEN_ADDR"] = "127.0.0.1:8082"
+	values["WORKER_LOCAL_TEST_POLICY"] = "unknown"
+	if _, err := WorkerFromEnvironment(lookup, "maintenance"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+		t.Fatalf("unknown local test policy error = %v", err)
+	}
+	values["WORKER_LOCAL_TEST_POLICY"] = "e2e-fast-v1"
+	if got, err := WorkerFromEnvironment(lookup, "maintenance"); err != nil || got.LocalTestPolicy != "e2e-fast-v1" {
+		t.Fatalf("explicit local test policy = %q/%v", got.LocalTestPolicy, err)
+	}
 }
