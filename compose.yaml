@@ -1,0 +1,135 @@
+name: orchestration-core
+
+x-database-url: &database-url postgres://orchestration:${POSTGRES_PASSWORD:-local-only-postgres-password}@postgres:5432/orchestration?sslmode=disable
+
+x-worker: &worker
+  image: orchestration-core-worker:local
+  pull_policy: never
+  environment:
+    DATABASE_URL: *database-url
+    WORKER_POLL_INTERVAL: 250ms
+    WORKER_DRAIN_TIMEOUT: 10s
+    WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+  stop_grace_period: 25s
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+    interval: 2s
+    timeout: 1s
+    retries: 30
+    start_period: 2s
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    environment:
+      POSTGRES_DB: orchestration
+      POSTGRES_USER: orchestration
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only-postgres-password}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orchestration -d orchestration"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+
+  migrate:
+    image: orchestration-core-migrate:local
+    build:
+      context: .
+      target: migrate
+    command: ["up"]
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: orchestration-core-api:local
+    build:
+      context: .
+      target: api
+    environment:
+      DATABASE_URL: *database-url
+      API_KEY: ${API_KEY:-local-only-api-key-0123456789abcdef}
+      API_LISTEN_ADDR: 0.0.0.0:8080
+      ADMIN_LISTEN_ADDR: 0.0.0.0:8081
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+      - "127.0.0.1:${API_ADMIN_PORT:-8081}:8081"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+      start_period: 2s
+
+  dummybot:
+    image: orchestration-core-dummybot:local
+    build:
+      context: .
+      target: dummybot
+    command: ["--listen=0.0.0.0:8080", "--shutdown-timeout=5s"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+      start_period: 2s
+
+  worker-dialogue:
+    <<: *worker
+    build:
+      context: .
+      target: worker
+    command: ["--role=dialogue"]
+    environment:
+      DATABASE_URL: *database-url
+      WORKER_ID: compose-dialogue
+      WORKER_POLL_INTERVAL: 250ms
+      WORKER_DRAIN_TIMEOUT: 10s
+      WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
+      SIMULATOR_ADAPTER_MODE: deterministic
+      CLIENT_ADAPTER_MODE: http
+      CLIENT_ENDPOINT: http://dummybot:8080/v1/reply
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      dummybot:
+        condition: service_healthy
+
+  worker-judge:
+    <<: *worker
+    command: ["--role=judge"]
+    environment:
+      DATABASE_URL: *database-url
+      WORKER_ID: compose-judge
+      WORKER_POLL_INTERVAL: 250ms
+      WORKER_DRAIN_TIMEOUT: 10s
+      WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
+      JUDGE_ADAPTER_MODE: deterministic
+
+  worker-maintenance:
+    <<: *worker
+    command: ["--role=maintenance"]
+    environment:
+      DATABASE_URL: *database-url
+      WORKER_ID: compose-maintenance
+      WORKER_POLL_INTERVAL: 250ms
+      WORKER_DRAIN_TIMEOUT: 10s
+      WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
+
+volumes:
+  postgres-data:

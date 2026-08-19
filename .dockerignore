@@ -1,0 +1,10 @@
+.git
+.github
+.idea
+.migration
+.env
+AGENTS*.md
+bin
+coverage.out
+*.log
+README.md
