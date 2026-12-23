@@ -7,6 +7,7 @@ var (
 	ErrProfileNotFound     = errors.New("run profile not found")
 	ErrInvalidProfile      = errors.New("invalid run profile")
 	ErrIdempotencyConflict = errors.New("idempotency conflict")
+	ErrOverloaded          = errors.New("run queue is full")
 	ErrRunNotFound         = errors.New("run not found")
 	ErrResultNotReady      = errors.New("run result is not ready")
 	ErrResultInconsistent  = errors.New("run result is inconsistent")
@@ -19,6 +20,7 @@ const (
 	ErrorProfileNotFound     ErrorKind = "profile_not_found"
 	ErrorInvalidProfile      ErrorKind = "invalid_profile"
 	ErrorIdempotencyConflict ErrorKind = "idempotency_conflict"
+	ErrorOverloaded          ErrorKind = "overloaded"
 )
 
 type Error struct {
@@ -52,6 +54,8 @@ func (e *Error) Unwrap() error {
 		return ErrInvalidProfile
 	case ErrorIdempotencyConflict:
 		return ErrIdempotencyConflict
+	case ErrorOverloaded:
+		return ErrOverloaded
 	default:
 		return nil
 	}

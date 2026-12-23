@@ -190,9 +190,9 @@ func (s *DialogueStore) commitDialogueTx(ctx context.Context, tx pgx.Tx, success
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO tasks (
 			id, kind, run_id, run_item_id, dialogue_id, status, attempts,
-			max_attempts, lease_token, next_attempt_at, created_at, updated_at
-		) VALUES ($1,'judge',$2,$3,$4,'pending',0,$5,0,$6,$6,$6)
-	`, success.JudgeTaskID, runID, itemID, success.DialogueID, queue.DefaultMaxAttempts, databaseNow); err != nil {
+			max_attempts, lease_token, next_attempt_at, created_at, updated_at, fair_rank
+		) SELECT $1,'judge',$2,$3,$4,'pending',0,$5,0,$6,$6,$6, fair_rank FROM tasks WHERE id = $7
+	`, success.JudgeTaskID, runID, itemID, success.DialogueID, queue.DefaultMaxAttempts, databaseNow, success.Lease.TaskID); err != nil {
 		return classifyDialogueWrite(err)
 	}
 	return nil

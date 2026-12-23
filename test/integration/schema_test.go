@@ -79,6 +79,7 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertFinalization(t, ctx, pool)
 	assertObservabilitySampler(t, ctx, pool)
 	assertSharedRateLimit(t, ctx, pool)
+	assertFairQueue(t, ctx, pool)
 
 	for range pgstore.ExpectedSchemaVersion {
 		if err := pgstore.Down(ctx, databaseURL); err != nil {

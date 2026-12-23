@@ -54,15 +54,44 @@ type CreateResult struct {
 	Replayed bool
 }
 
+// Backlog reports how many tasks wait for a worker, counting no further than limit.
+type Backlog interface {
+	PendingTasks(ctx context.Context, limit int) (int, error)
+}
+
 type Service struct {
 	profiles ProfileResolver
 	store    Store
 	ids      IDSource
 	seeds    SeedSource
+	backlog  Backlog
+	// maxPending is the backlog limit; zero disables it.
+	maxPending int
 }
 
 func NewService(profileResolver ProfileResolver, store Store, ids IDSource, seeds SeedSource) *Service {
 	return &Service{profiles: profileResolver, store: store, ids: ids, seeds: seeds}
+}
+
+// LimitBacklog rejects new runs with ErrOverloaded while they would push the
+// backlog over maxPending tasks. An empty queue accepts a run of any size. The
+// limit is soft: creates running at the same moment do not see each other.
+func (s *Service) LimitBacklog(backlog Backlog, maxPending int) {
+	s.backlog, s.maxPending = backlog, maxPending
+}
+
+func (s *Service) admit(ctx context.Context, samples int) error {
+	if s.backlog == nil || s.maxPending <= 0 {
+		return nil
+	}
+	pending, err := s.backlog.PendingTasks(ctx, s.maxPending)
+	if err != nil {
+		return err
+	}
+	if pending > 0 && pending+samples > s.maxPending {
+		return typedError(ErrorOverloaded)
+	}
+	return nil
 }
 
 func (s *Service) Create(ctx context.Context, command CreateCommand) (CreateResult, error) {
@@ -96,6 +125,9 @@ func (s *Service) Create(ctx context.Context, command CreateCommand) (CreateResu
 	}
 	if found {
 		return existing, nil
+	}
+	if err := s.admit(ctx, command.SampleCount); err != nil {
+		return CreateResult{}, err
 	}
 
 	seedRoot, supplied := command.Seed.Root()

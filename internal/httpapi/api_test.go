@@ -62,6 +62,7 @@ func TestCreateHandlerFirstReplayAndConflict(t *testing.T) {
 	}{
 		{name: "first", result: runapp.CreateResult{RunID: testRunID}, wantStatus: http.StatusAccepted},
 		{name: "replay", result: runapp.CreateResult{RunID: testRunID, Replayed: true}, wantStatus: http.StatusOK, replayed: "true"},
+		{name: "overloaded", err: runapp.ErrOverloaded, wantStatus: http.StatusTooManyRequests},
 		{name: "conflict", err: runapp.ErrIdempotencyConflict, wantStatus: http.StatusConflict},
 	}
 	for _, test := range tests {
@@ -70,6 +71,9 @@ func TestCreateHandlerFirstReplayAndConflict(t *testing.T) {
 			response := serve(t, newTestAPI(creator, &readerSpy{}), http.MethodPost, "/v1/runs", validCreateJSON, map[string][]string{
 				"Content-Type": {"application/json"}, "Idempotency-Key": {"request-key-1"},
 			})
+			if wantRetry := response.Code == http.StatusTooManyRequests; wantRetry != (response.Header().Get("Retry-After") != "") {
+				t.Fatalf("Retry-After = %q with status %d", response.Header().Get("Retry-After"), response.Code)
+			}
 			if response.Code != test.wantStatus || response.Header().Get("Idempotency-Replayed") != test.replayed {
 				t.Fatalf("status/replay = %d/%q", response.Code, response.Header().Get("Idempotency-Replayed"))
 			}

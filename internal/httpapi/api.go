@@ -20,6 +20,9 @@ import (
 
 const maxCreateBodyBytes = 64 * 1024
 
+// overloadRetryAfter is the pause in seconds suggested to a rejected client.
+const overloadRetryAfter = "5"
+
 type CreateService interface {
 	Create(context.Context, runapp.CreateCommand) (runapp.CreateResult, error)
 }
@@ -104,6 +107,9 @@ func (a *API) create(w http.ResponseWriter, r *http.Request, requestID string) {
 		switch {
 		case errors.Is(err, runapp.ErrInvalidCommand), errors.Is(err, runapp.ErrProfileNotFound), errors.Is(err, runapp.ErrInvalidProfile):
 			a.writeError(w, http.StatusUnprocessableEntity, "validation_failed", requestID)
+		case errors.Is(err, runapp.ErrOverloaded):
+			w.Header().Set("Retry-After", overloadRetryAfter)
+			a.writeError(w, http.StatusTooManyRequests, "queue_full", requestID)
 		case errors.Is(err, runapp.ErrIdempotencyConflict):
 			a.writeError(w, http.StatusConflict, "idempotency_conflict", requestID)
 		default:

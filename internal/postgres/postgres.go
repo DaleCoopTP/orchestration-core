@@ -17,7 +17,7 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-const ExpectedSchemaVersion int64 = 2
+const ExpectedSchemaVersion int64 = 3
 
 var (
 	ErrDatabaseURLRequired = errors.New("database URL is required")
