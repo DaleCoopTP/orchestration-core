@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
+	"github.com/google/uuid"
 )
 
 func TestIndeterminateCommitDoesNotScheduleAnotherMutation(t *testing.T) {
@@ -39,10 +40,14 @@ type serviceStore struct {
 	commitErr        error
 	commits, retries int
 	result           Result
+	runLease         Lease
 }
 
 func (*serviceStore) Acquire(context.Context, string, Policy) (Lease, bool, error) {
 	return Lease{}, false, nil
+}
+func (s *serviceStore) AcquireRun(_ context.Context, runID uuid.UUID, _ string, _ Policy) (Lease, bool, error) {
+	return s.runLease, s.runLease.RunID == runID, nil
 }
 func (s *serviceStore) LoadSnapshot(context.Context, Lease) (Snapshot, error) { return s.snapshot, nil }
 func (s *serviceStore) CommitResult(_ context.Context, _ Lease, result Result) error {
@@ -56,4 +61,21 @@ func (s *serviceStore) ScheduleRetry(context.Context, Lease, time.Duration) erro
 }
 func validFinalizationLease(runID [16]byte, attempt int) Lease {
 	return Lease{RunID: runID, WorkerID: "worker", Token: uint64(attempt), Attempt: attempt, ExpiresAt: time.Now().Add(time.Minute)}
+}
+
+func TestFinalizeIfFinishedCommitsOnlyAFinishedRun(t *testing.T) {
+	store := &serviceStore{snapshot: validSnapshot(domain.VerdictPass)}
+	service, _ := NewService(store, DefaultPolicy())
+	runID := store.snapshot.RunID
+	if err := service.FinalizeIfFinished(context.Background(), runID, "worker"); err != nil || store.commits != 0 {
+		t.Fatalf("open run: commits=%d error=%v", store.commits, err)
+	}
+	store.runLease = validFinalizationLease(runID, 1)
+	if err := service.FinalizeIfFinished(context.Background(), runID, "worker"); err != nil || store.commits != 1 {
+		t.Fatalf("finished run: commits=%d error=%v", store.commits, err)
+	}
+	store.commitErr = ErrLeaseLost
+	if err := service.FinalizeIfFinished(context.Background(), runID, "worker"); err != nil {
+		t.Fatalf("a lost race was reported as a failure: %v", err)
+	}
 }

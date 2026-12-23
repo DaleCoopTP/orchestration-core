@@ -88,11 +88,17 @@ type Runner struct {
 	drainTimeout time.Duration
 	observer     Observer
 	reporter     FailureReporter
+	afterFinal   func(context.Context, queue.Lease) error
 }
 
 func (r *Runner) SetObserver(observer Observer) { r.observer = observer }
 
 func (r *Runner) SetFailureReporter(reporter FailureReporter) { r.reporter = reporter }
+
+// SetAfterFinal registers a hook that runs once a task has become terminal and
+// no follow-up task was queued for its item. It runs inside the task's slot; a
+// failure is reported and must be recoverable elsewhere.
+func (r *Runner) SetAfterFinal(hook func(context.Context, queue.Lease) error) { r.afterFinal = hook }
 
 func NewRunner(
 	kind queue.Kind,
@@ -289,6 +295,9 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease, claimedAt time
 func (r *Runner) settle(ctx context.Context, lease queue.Lease, handlerErr error) error {
 	if handlerErr == nil {
 		r.observeHandler("success")
+		if lease.Kind == queue.Judge {
+			r.itemFinished(ctx, lease)
+		}
 		return nil
 	}
 	if ctx.Err() == nil && errors.Is(handlerErr, queue.ErrLeaseLost) {
@@ -320,10 +329,26 @@ func (r *Runner) settle(ctx context.Context, lease queue.Lease, handlerErr error
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, storageTimeout)
 	defer cancel()
-	if _, err := r.resolver.ResolveFailure(resolveCtx, request); err != nil && !errors.Is(err, queue.ErrLeaseLost) {
-		r.report(ctx, "task_release", err)
+	resolution, err := r.resolver.ResolveFailure(resolveCtx, request)
+	if err != nil {
+		if !errors.Is(err, queue.ErrLeaseLost) {
+			r.report(ctx, "task_release", err)
+		}
+		return nil
+	}
+	if resolution == recovery.ResolutionFailed || resolution == recovery.ResolutionDeadLetter {
+		r.itemFinished(ctx, lease)
 	}
 	return nil
+}
+
+func (r *Runner) itemFinished(ctx context.Context, lease queue.Lease) {
+	if r.afterFinal == nil || ctx.Err() != nil {
+		return
+	}
+	if err := r.afterFinal(ctx, lease); err != nil && ctx.Err() == nil {
+		r.report(ctx, "finalization", err)
+	}
 }
 
 func (r *Runner) report(ctx context.Context, operation string, err error) {

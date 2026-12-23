@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -16,6 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// finalizationBatch bounds one scanner tick; anything left waits for the next.
+const finalizationBatch = 256
+
 func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observability.Metrics, logger observability.Logger) (worker.Components, error) {
 	policy := recovery.DefaultPolicy()
 	finalizationPolicy := appfinal.DefaultPolicy()
@@ -28,21 +32,26 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 	if err != nil {
 		return worker.Components{}, errors.New("recovery configuration is invalid")
 	}
+	finalizationStore := pgstore.NewFinalizationStore(pool)
+	finalizer, err := appfinal.NewService(finalizationStore, finalizationPolicy)
+	if err != nil {
+		return worker.Components{}, errors.New("finalization configuration is invalid")
+	}
 	components := worker.Components{}
 	if processConfig.Role == worker.RoleDialogue || processConfig.Role == worker.RoleAll {
-		components.Dialogue, err = composeDialogue(processConfig, pool, policy, queueStore, recoveryStore, metrics, logger)
+		components.Dialogue, err = composeDialogue(processConfig, pool, policy, finalizer, queueStore, recoveryStore, metrics, logger)
 		if err != nil {
 			return worker.Components{}, err
 		}
 	}
 	if processConfig.Role == worker.RoleJudge || processConfig.Role == worker.RoleAll {
-		components.Judge, err = composeJudge(processConfig, pool, policy, queueStore, recoveryStore, metrics, logger)
+		components.Judge, err = composeJudge(processConfig, pool, policy, finalizer, queueStore, recoveryStore, metrics, logger)
 		if err != nil {
 			return worker.Components{}, err
 		}
 	}
 	if processConfig.Role == worker.RoleMaintenance || processConfig.Role == worker.RoleAll {
-		components.Maintenance, err = composeMaintenance(processConfig, pool, policy, finalizationPolicy, recoveryStore, metrics, logger)
+		components.Maintenance, err = composeMaintenance(processConfig, pool, policy, finalizationPolicy, finalizationStore, finalizer, recoveryStore, metrics, logger)
 		if err != nil {
 			return worker.Components{}, err
 		}
@@ -50,7 +59,7 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 	return components, nil
 }
 
-func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
+func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
 	simulator, err := loadAdapters(processConfig.Simulator)
 	if err != nil {
 		return nil, err
@@ -64,31 +73,26 @@ func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy rec
 		store, store, appdialogue.StaticSimulatorResolver{Mode: processConfig.Simulator.Mode, Simulator: simulator},
 		client, appdialogue.UUIDv7Source{},
 	)
-	return newRunner(queue.Dialogue, processConfig, policy, queueStore, recoveryStore, handler, metrics, logger)
+	return newRunner(queue.Dialogue, processConfig, policy, finalizer, queueStore, recoveryStore, handler, metrics, logger)
 }
 
-func composeJudge(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
+func composeJudge(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
 	adapter, err := loadAdapters(processConfig.Judge)
 	if err != nil {
 		return nil, err
 	}
 	store := pgstore.NewJudgeStore(pool)
 	handler := appjudge.NewService(store, store, adapter, appjudge.UUIDv7Source{})
-	return newRunner(queue.Judge, processConfig, policy, queueStore, recoveryStore, handler, metrics, logger)
+	return newRunner(queue.Judge, processConfig, policy, finalizer, queueStore, recoveryStore, handler, metrics, logger)
 }
 
-func composeMaintenance(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizationPolicy appfinal.Policy, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
+func composeMaintenance(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizationPolicy appfinal.Policy, finalizationStore *pgstore.FinalizationStore, finalizer *appfinal.Service, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
 	reaper, supervisorErr := recovery.NewSupervisor(policy, recovery.SystemTickerFactory{}, recoveryStore)
 	if supervisorErr != nil {
 		return nil, errors.New("maintenance configuration is invalid")
 	}
 	reaper.SetFailureReporter(logger)
-	finalizationStore := pgstore.NewFinalizationStore(pool)
-	finalizer, supervisorErr := appfinal.NewService(finalizationStore, finalizationPolicy)
-	if supervisorErr != nil {
-		return nil, errors.New("maintenance configuration is invalid")
-	}
-	scanner, supervisorErr := appfinal.NewScanner(finalizationStore, finalizer, finalizationPolicy, processConfig.WorkerID, appfinal.SystemTickerFactory{}, 8)
+	scanner, supervisorErr := appfinal.NewScanner(finalizationStore, finalizer, finalizationPolicy, processConfig.WorkerID, appfinal.SystemTickerFactory{}, finalizationBatch)
 	if supervisorErr != nil {
 		return nil, errors.New("maintenance configuration is invalid")
 	}
@@ -129,7 +133,7 @@ func e2eFinalizationPolicy() appfinal.Policy {
 	return policy
 }
 
-func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, handler worker.Handler, metrics *observability.Metrics, logger observability.Logger) (*worker.Runner, error) {
+func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, handler worker.Handler, metrics *observability.Metrics, logger observability.Logger) (*worker.Runner, error) {
 	runner, err := worker.NewRunner(
 		kind, processConfig.WorkerID, policy, recovery.UniformJitter{}, worker.SystemClock{},
 		worker.SystemTickerFactory{}, worker.SystemTimerFactory{}, queueStore, recoveryStore, handler,
@@ -138,6 +142,11 @@ func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Pol
 	if err == nil {
 		runner.SetObserver(metrics)
 		runner.SetFailureReporter(logger)
+		if processConfig.FinalizeOnCompletion {
+			runner.SetAfterFinal(func(ctx context.Context, lease queue.Lease) error {
+				return finalizer.FinalizeIfFinished(ctx, lease.RunID, processConfig.WorkerID)
+			})
+		}
 	}
 	return runner, err
 }

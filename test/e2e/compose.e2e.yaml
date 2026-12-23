@@ -13,6 +13,7 @@ services:
     environment:
       WORKER_ID: "${E2E_DIALOGUE_WORKER_ID:-e2e-dialogue}"
       WORKER_LOCAL_TEST_POLICY: e2e-fast-v1
+      WORKER_FINALIZE_ON_COMPLETION: "${E2E_FINALIZE_ON_COMPLETION:-false}"
       WORKER_DRAIN_TIMEOUT: 3s
       CLIENT_ADAPTER_MODE: http
       CLIENT_ENDPOINT: "http://dummybot:8080/v1/test/client?scenario=${E2E_CLIENT_SCENARIO:-pass}"
@@ -21,6 +22,7 @@ services:
     environment:
       WORKER_ID: "${E2E_JUDGE_WORKER_ID:-e2e-judge}"
       WORKER_LOCAL_TEST_POLICY: e2e-fast-v1
+      WORKER_FINALIZE_ON_COMPLETION: "${E2E_FINALIZE_ON_COMPLETION:-false}"
       WORKER_DRAIN_TIMEOUT: 3s
       JUDGE_ADAPTER_MODE: http
       JUDGE_ENDPOINT: "http://dummybot:8080/v1/test/judge?scenario=${E2E_JUDGE_SCENARIO:-pass}"
@@ -29,6 +31,7 @@ services:
     environment:
       WORKER_ID: e2e-maintenance-1
       WORKER_LOCAL_TEST_POLICY: e2e-fast-v1
+      WORKER_FINALIZE_ON_COMPLETION: "${E2E_FINALIZE_ON_COMPLETION:-false}"
 
   e2e-maintenance-2:
     image: orchestration-core-worker:local
@@ -41,6 +44,7 @@ services:
       WORKER_DRAIN_TIMEOUT: 3s
       WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
       WORKER_LOCAL_TEST_POLICY: e2e-fast-v1
+      WORKER_FINALIZE_ON_COMPLETION: "${E2E_FINALIZE_ON_COMPLETION:-false}"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -62,6 +66,7 @@ services:
       WORKER_DRAIN_TIMEOUT: 3s
       WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
       WORKER_LOCAL_TEST_POLICY: e2e-fast-v1
+      WORKER_FINALIZE_ON_COMPLETION: "${E2E_FINALIZE_ON_COMPLETION:-false}"
       SIMULATOR_ADAPTER_MODE: deterministic
       CLIENT_ADAPTER_MODE: http
       CLIENT_ENDPOINT: "http://dummybot:8080/v1/test/client?scenario=${E2E_CLIENT_SCENARIO:-pass}"

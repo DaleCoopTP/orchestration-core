@@ -3,6 +3,8 @@ package finalization
 import (
 	"context"
 	"errors"
+
+	"github.com/google/uuid"
 )
 
 type Service struct {
@@ -15,6 +17,22 @@ func NewService(store Store, policy Policy) (*Service, error) {
 		return nil, ErrInvalidPolicy
 	}
 	return &Service{store: store, policy: policy}, nil
+}
+
+// FinalizeIfFinished publishes the result of runID when its last task has just
+// become terminal, and does nothing while work is still open. Concurrent callers
+// are safe: one wins the lease. The scanner covers every attempt lost here.
+func (s *Service) FinalizeIfFinished(ctx context.Context, runID uuid.UUID, workerID string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.policy.OperationDeadline)
+	defer cancel()
+	lease, found, err := s.store.AcquireRun(ctx, runID, workerID, s.policy)
+	if err != nil || !found {
+		return err
+	}
+	if err := s.Process(ctx, lease); !errors.Is(err, ErrLeaseLost) {
+		return err
+	}
+	return nil
 }
 
 func (s *Service) Process(ctx context.Context, lease Lease) error {

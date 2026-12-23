@@ -57,6 +57,40 @@ func assertFinalization(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		}
 	})
 
+	t.Run("finished run is acquired by id once", func(t *testing.T) {
+		disableFinalizationCandidates(t, ctx, pool)
+		openID, itemID := uuid.New(), uuid.New()
+		insertRunningRun(t, ctx, pool, openID.String(), "final-open-"+openID.String())
+		insertPendingItem(t, ctx, pool, itemID.String(), openID.String(), 0, 0)
+		insertPendingTask(t, ctx, pool, uuid.NewString(), "dialogue", openID.String(), itemID.String(), "")
+		if _, found, err := store.AcquireRun(ctx, openID, "worker", policy); err != nil || found {
+			t.Fatalf("open run acquire = %t/%v", found, err)
+		}
+		service, err := appfinal.NewService(store, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID := prepareCompletedFinalizationRun(t, ctx, pool, "by-id", "pass")
+		var group sync.WaitGroup
+		errs := make(chan error, 16)
+		for range cap(errs) {
+			group.Go(func() { errs <- service.FinalizeIfFinished(ctx, runID, "worker") })
+		}
+		group.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("contender: %v", err)
+			}
+		}
+		var status domain.RunStatus
+		var attempts, results int
+		if err := pool.QueryRow(ctx, `SELECT status, finalization_attempts, (SELECT count(*) FROM run_results WHERE run_id=runs.id) FROM runs WHERE id=$1`, runID).
+			Scan(&status, &attempts, &results); err != nil || status != domain.RunCompleted || attempts != 1 || results != 1 {
+			t.Fatalf("run = %s attempts=%d results=%d error=%v", status, attempts, results, err)
+		}
+	})
+
 	t.Run("32 contenders have one current winner", func(t *testing.T) {
 		disableFinalizationCandidates(t, ctx, pool)
 		runID := prepareCompletedFinalizationRun(t, ctx, pool, "contenders", "pass")

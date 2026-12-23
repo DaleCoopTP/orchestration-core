@@ -25,24 +25,8 @@ func NewFinalizationStore(pool *pgxpool.Pool) *FinalizationStore {
 	return &FinalizationStore{pool: pool}
 }
 
-func (s *FinalizationStore) Acquire(ctx context.Context, workerID string, policy appfinal.Policy) (appfinal.Lease, bool, error) {
-	if s == nil || s.pool == nil || workerID == "" || policy.Validate() != nil {
-		return appfinal.Lease{}, false, appfinal.ErrInvalidPolicy
-	}
-	var lease appfinal.Lease
-	var token, recoveryToken int64
-	err := s.pool.QueryRow(ctx, `
-		WITH candidate AS (
-			SELECT run.id, (
-				run.status='aggregating' AND run.finalization_worker=$1
-				AND run.finalization_lease_expires_at>clock_timestamp()
-			) AS resume_current, (
-				run.status='aggregating' AND run.finalization_attempts=run.max_finalization_attempts
-				AND (run.finalization_worker IS NULL OR run.finalization_lease_expires_at<=clock_timestamp())
-			) AS exhaustion_recovery
-			FROM runs run
-			WHERE run.next_finalization_at <= clock_timestamp()
-			  AND (
+// finishedRun matches running runs whose every task and item is terminal.
+const finishedRun = `
 				(run.status = 'running'
 				 AND run.finalization_attempts < run.max_finalization_attempts
 				 AND NOT EXISTS (SELECT 1 FROM tasks task WHERE task.run_id = run.id AND task.status NOT IN ('done','failed','dead_letter'))
@@ -56,13 +40,21 @@ func (s *FinalizationStore) Acquire(ctx context.Context, workerID string, policy
 						AND EXISTS (SELECT 1 FROM evaluations evaluation WHERE evaluation.run_id = run.id AND evaluation.run_item_id = item.id)
 					)
 				 )
-				) OR
-				(run.status = 'aggregating' AND run.finalization_worker=$1 AND run.finalization_lease_expires_at>clock_timestamp()) OR
-				(run.status = 'aggregating' AND run.finalization_attempts < run.max_finalization_attempts
-				 AND (run.finalization_worker IS NULL OR run.finalization_lease_expires_at <= clock_timestamp())) OR
-				(run.status = 'aggregating' AND run.finalization_attempts = run.max_finalization_attempts
-				 AND (run.finalization_worker IS NULL OR run.finalization_lease_expires_at <= clock_timestamp()))
-			  )
+				)`
+
+const acquireRunPrefix = `
+		WITH candidate AS (
+			SELECT run.id, (
+				run.status='aggregating' AND run.finalization_worker=$1
+				AND run.finalization_lease_expires_at>clock_timestamp()
+			) AS resume_current, (
+				run.status='aggregating' AND run.finalization_attempts=run.max_finalization_attempts
+				AND (run.finalization_worker IS NULL OR run.finalization_lease_expires_at<=clock_timestamp())
+			) AS exhaustion_recovery
+			FROM runs run
+`
+
+const acquireRunSuffix = `
 			ORDER BY run.next_finalization_at, run.created_at, run.id
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
@@ -78,7 +70,42 @@ func (s *FinalizationStore) Acquire(ctx context.Context, workerID string, policy
 		FROM candidate WHERE run.id = candidate.id
 		RETURNING run.id, run.finalization_worker, run.finalization_token,
 			run.finalization_attempts, run.finalization_recovery_token, run.finalization_lease_expires_at
-	`, workerID, policy.LeaseDuration.Microseconds(), policy.ScannerInterval.Microseconds()).Scan(&lease.RunID, &lease.WorkerID, &token, &lease.Attempt, &recoveryToken, &lease.ExpiresAt)
+	`
+
+const acquireDueRunSQL = acquireRunPrefix + `			WHERE run.next_finalization_at <= clock_timestamp()
+			  AND (
+				` + finishedRun + ` OR
+				(run.status = 'aggregating' AND run.finalization_worker=$1 AND run.finalization_lease_expires_at>clock_timestamp()) OR
+				(run.status = 'aggregating' AND run.finalization_attempts < run.max_finalization_attempts
+				 AND (run.finalization_worker IS NULL OR run.finalization_lease_expires_at <= clock_timestamp())) OR
+				(run.status = 'aggregating' AND run.finalization_attempts = run.max_finalization_attempts
+				 AND (run.finalization_worker IS NULL OR run.finalization_lease_expires_at <= clock_timestamp()))
+			  )` + acquireRunSuffix
+
+const acquireFinishedRunSQL = acquireRunPrefix + `
+			WHERE run.id = $4 AND ` + finishedRun + acquireRunSuffix
+
+func (s *FinalizationStore) Acquire(ctx context.Context, workerID string, policy appfinal.Policy) (appfinal.Lease, bool, error) {
+	return s.acquire(ctx, acquireDueRunSQL, workerID, policy)
+}
+
+// AcquireRun leases one run for its first finalization attempt, provided all of
+// its work is terminal. Retries and abandoned attempts belong to Acquire.
+func (s *FinalizationStore) AcquireRun(ctx context.Context, runID uuid.UUID, workerID string, policy appfinal.Policy) (appfinal.Lease, bool, error) {
+	if runID == uuid.Nil {
+		return appfinal.Lease{}, false, appfinal.ErrInvalidPolicy
+	}
+	return s.acquire(ctx, acquireFinishedRunSQL, workerID, policy, runID)
+}
+
+func (s *FinalizationStore) acquire(ctx context.Context, query, workerID string, policy appfinal.Policy, arguments ...any) (appfinal.Lease, bool, error) {
+	if s == nil || s.pool == nil || workerID == "" || policy.Validate() != nil {
+		return appfinal.Lease{}, false, appfinal.ErrInvalidPolicy
+	}
+	parameters := append([]any{workerID, policy.LeaseDuration.Microseconds(), policy.ScannerInterval.Microseconds()}, arguments...)
+	var lease appfinal.Lease
+	var token, recoveryToken int64
+	err := s.pool.QueryRow(ctx, query, parameters...).Scan(&lease.RunID, &lease.WorkerID, &token, &lease.Attempt, &recoveryToken, &lease.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return appfinal.Lease{}, false, nil
 	}

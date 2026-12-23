@@ -31,6 +31,9 @@ type Worker struct {
 	Client          InferenceAdapter
 	Judge           InferenceAdapter
 	LocalTestPolicy string
+	// FinalizeOnCompletion lets the worker that finishes a run's last task
+	// publish the result. When false only the maintenance scanner does.
+	FinalizeOnCompletion bool
 }
 
 func WorkerFromEnvironment(lookup func(string) string, roleValue string) (Worker, error) {
@@ -49,20 +52,32 @@ func WorkerFromEnvironment(lookup func(string) string, roleValue string) (Worker
 	if err != nil {
 		return Worker{}, ErrInvalidWorkerConfiguration
 	}
+	finalize, err := optionalBool(lookup("WORKER_FINALIZE_ON_COMPLETION"), true)
+	if err != nil {
+		return Worker{}, ErrInvalidWorkerConfiguration
+	}
 	credential := lookup("INFERENCE_CREDENTIAL")
 	config := Worker{
 		DatabaseURL: strings.TrimSpace(lookup("DATABASE_URL")), Role: role,
 		WorkerID: strings.TrimSpace(lookup("WORKER_ID")), PollInterval: poll, DrainTimeout: drain,
-		AdminAddr:       strings.TrimSpace(lookup("WORKER_ADMIN_LISTEN_ADDR")),
-		Simulator:       adapterFromEnvironment(lookup, "SIMULATOR", credential),
-		Client:          adapterFromEnvironment(lookup, "CLIENT", credential),
-		Judge:           adapterFromEnvironment(lookup, "JUDGE", credential),
-		LocalTestPolicy: strings.TrimSpace(lookup("WORKER_LOCAL_TEST_POLICY")),
+		AdminAddr:            strings.TrimSpace(lookup("WORKER_ADMIN_LISTEN_ADDR")),
+		Simulator:            adapterFromEnvironment(lookup, "SIMULATOR", credential),
+		Client:               adapterFromEnvironment(lookup, "CLIENT", credential),
+		Judge:                adapterFromEnvironment(lookup, "JUDGE", credential),
+		LocalTestPolicy:      strings.TrimSpace(lookup("WORKER_LOCAL_TEST_POLICY")),
+		FinalizeOnCompletion: finalize,
 	}
 	if err := config.Validate(); err != nil {
 		return Worker{}, err
 	}
 	return config, nil
+}
+
+func optionalBool(value string, fallback bool) (bool, error) {
+	if value = strings.TrimSpace(value); value == "" {
+		return fallback, nil
+	}
+	return strconv.ParseBool(value)
 }
 
 func adapterFromEnvironment(lookup func(string) string, prefix, credential string) InferenceAdapter {

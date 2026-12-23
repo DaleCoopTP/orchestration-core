@@ -145,12 +145,16 @@ func (r fakeReporter) ReportFailure(_ context.Context, operation string, _ error
 }
 
 type recordingResolver struct {
-	requests []recovery.FailureRequest
-	err      error
+	requests   []recovery.FailureRequest
+	err        error
+	resolution recovery.Resolution
 }
 
 func (r *recordingResolver) ResolveFailure(_ context.Context, request recovery.FailureRequest) (recovery.Resolution, error) {
 	r.requests = append(r.requests, request)
+	if r.resolution != "" {
+		return r.resolution, r.err
+	}
 	return recovery.ResolutionRequeued, r.err
 }
 
@@ -177,5 +181,45 @@ func TestRunnerRefillsFreedSlotWithoutWaitingForPoll(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("runner stopped with %v", err)
+	}
+}
+
+func TestAfterFinalRunsOnlyWhenTheItemHasNoMoreWork(t *testing.T) {
+	safe, _ := domain.NewSafeFailure(domain.FailureStageDialogue, "broken")
+	permanent, _ := recovery.NewHandlerFailure(recovery.Permanent, safe)
+	for name, test := range map[string]struct {
+		kind       queue.Kind
+		result     error
+		resolution recovery.Resolution
+		resolveErr error
+		want       int
+	}{
+		"judge done":            {kind: queue.Judge, want: 1},
+		"dialogue done":         {kind: queue.Dialogue, want: 0},
+		"dialogue failed":       {kind: queue.Dialogue, result: permanent, resolution: recovery.ResolutionFailed, want: 1},
+		"judge dead letter":     {kind: queue.Judge, result: permanent, resolution: recovery.ResolutionDeadLetter, want: 1},
+		"requeued":              {kind: queue.Judge, result: permanent, resolution: recovery.ResolutionRequeued, want: 0},
+		"resolution not stored": {kind: queue.Judge, result: permanent, resolution: recovery.ResolutionFailed, resolveErr: recovery.ErrStorage, want: 0},
+		"lease lost":            {kind: queue.Judge, result: queue.ErrLeaseLost, want: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reporter := newFakeReporter()
+			resolver := &recordingResolver{resolution: test.resolution, err: test.resolveErr}
+			runner := newRunnerWith(t, recovery.DefaultPolicy(), &movingClock{now: time.Unix(1_000, 0)}, newFakeTickerFactory(), &fakeStore{}, resolver, reporter,
+				HandlerFunc(func(context.Context, queue.Lease) error { return test.result }))
+			calls := 0
+			runner.SetAfterFinal(func(context.Context, queue.Lease) error {
+				calls++
+				return errors.New("finalization failed")
+			})
+			lease := testLease(1)
+			lease.Kind = test.kind
+			if err := runner.runLease(context.Background(), lease, time.Unix(1_000, 0)); err != nil {
+				t.Fatalf("a failed hook stopped the runner: %v", err)
+			}
+			if calls != test.want {
+				t.Fatalf("hook calls = %d, want %d", calls, test.want)
+			}
+		})
 	}
 }
