@@ -58,7 +58,7 @@ func (s *JudgeStore) LoadJudgeContext(ctx context.Context, lease queue.Lease) (a
 		return appjudge.Context{}, nil
 	}
 	if err != nil || token <= 0 || len(transcriptDigest) != 32 || len(dialogueTerminalDigest) != 32 {
-		return appjudge.Context{}, appjudge.ErrStorage
+		return appjudge.Context{}, storageFailure(appjudge.ErrStorage, err)
 	}
 	loaded.LeaseToken = uint64(token)
 	copy(loaded.TranscriptDigest[:], transcriptDigest)
@@ -74,7 +74,7 @@ func (s *JudgeStore) CommitJudge(ctx context.Context, success appjudge.Success) 
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return appjudge.ErrStorage
+		return storageFailure(appjudge.ErrStorage, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := s.commitJudgeTx(ctx, tx, success); err != nil {
@@ -87,7 +87,7 @@ func (s *JudgeStore) CommitJudge(ctx context.Context, success appjudge.Success) 
 		if readErr == nil && applied {
 			return nil
 		}
-		return appjudge.ErrCommitIndeterminate
+		return storageFailure(appjudge.ErrCommitIndeterminate, err)
 	}
 	return nil
 }
@@ -111,12 +111,12 @@ func (s *JudgeStore) commitJudgeTx(ctx context.Context, tx pgx.Tx, success appju
 		return appjudge.ErrIntegrity
 	}
 	if err != nil {
-		return appjudge.ErrStorage
+		return storageFailure(appjudge.ErrStorage, err)
 	}
 	if status == domain.TaskDone {
 		applied, err := s.judgeApplied(ctx, tx, success)
 		if err != nil {
-			return appjudge.ErrStorage
+			return storageFailure(appjudge.ErrStorage, err)
 		}
 		if applied {
 			return nil
@@ -129,7 +129,7 @@ func (s *JudgeStore) commitJudgeTx(ctx context.Context, tx pgx.Tx, success appju
 	}
 	var databaseNow time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
-		return appjudge.ErrStorage
+		return storageFailure(appjudge.ErrStorage, err)
 	}
 	if status != domain.TaskLeased || worker == nil || *worker != success.Lease.WorkerID || token != int64(success.Lease.Token) ||
 		attempts != success.Lease.Attempt || expiry == nil || !expiry.After(databaseNow) || terminalWorker != nil {
@@ -142,14 +142,14 @@ func (s *JudgeStore) commitJudgeTx(ctx context.Context, tx pgx.Tx, success appju
 		if errors.Is(err, pgx.ErrNoRows) {
 			return appjudge.ErrIntegrity
 		}
-		return appjudge.ErrStorage
+		return storageFailure(appjudge.ErrStorage, err)
 	}
 	if itemStatus != domain.ItemDialogueDone || itemRunID != runID {
 		return appjudge.ErrIntegrity
 	}
 	var runStatus domain.RunStatus
 	if err := tx.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1`, runID).Scan(&runStatus); err != nil {
-		return appjudge.ErrStorage
+		return storageFailure(appjudge.ErrStorage, err)
 	}
 	if runStatus != domain.RunRunning {
 		return appjudge.ErrIntegrity
@@ -158,7 +158,7 @@ func (s *JudgeStore) commitJudgeTx(ctx context.Context, tx pgx.Tx, success appju
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM evaluations WHERE judge_task_id = $1 OR run_item_id = $2 OR dialogue_id = $3 OR id = $4)
 	`, success.Lease.TaskID, itemID, success.DialogueID, success.EvaluationID).Scan(&conflicting); err != nil {
-		return appjudge.ErrStorage
+		return storageFailure(appjudge.ErrStorage, err)
 	}
 	if conflicting {
 		return appjudge.ErrIntegrity
@@ -203,7 +203,7 @@ func classifyJudgeWrite(err error) error {
 	if errors.As(err, &postgresError) && len(postgresError.Code) >= 2 && postgresError.Code[:2] == "23" {
 		return appjudge.ErrIntegrity
 	}
-	return appjudge.ErrStorage
+	return storageFailure(appjudge.ErrStorage, err)
 }
 
 func validateJudgeSuccess(success appjudge.Success) error {

@@ -2,6 +2,7 @@ package finalization
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -12,6 +13,10 @@ type Ticker interface {
 
 type TickerFactory interface{ NewTicker(time.Duration) Ticker }
 
+type FailureReporter interface {
+	ReportFailure(ctx context.Context, operation string, err error)
+}
+
 type Scanner struct {
 	store     Store
 	service   *Service
@@ -19,6 +24,15 @@ type Scanner struct {
 	workerID  string
 	tickers   TickerFactory
 	batchSize int
+	reporter  FailureReporter
+}
+
+func (s *Scanner) SetFailureReporter(reporter FailureReporter) { s.reporter = reporter }
+
+func (s *Scanner) report(ctx context.Context, operation string, err error) {
+	if err != nil && ctx.Err() == nil && s.reporter != nil {
+		s.reporter.ReportFailure(ctx, operation, err)
+	}
 }
 
 func NewScanner(store Store, service *Service, policy Policy, workerID string, tickers TickerFactory, batchSize int) (*Scanner, error) {
@@ -39,7 +53,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			_ = s.Tick(ctx)
+			s.report(ctx, "finalization_scan", s.Tick(ctx))
 		}
 	}
 }
@@ -58,6 +72,9 @@ func (s *Scanner) Tick(ctx context.Context) error {
 		cancel()
 		if err != nil && ctx.Err() != nil {
 			return nil
+		}
+		if !errors.Is(err, ErrLeaseLost) {
+			s.report(ctx, "finalization", err)
 		}
 	}
 	return nil

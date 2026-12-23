@@ -62,7 +62,7 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 		return queue.Lease{}, false, nil
 	}
 	if err != nil || token <= 0 {
-		return queue.Lease{}, false, queue.ErrStorage
+		return queue.Lease{}, false, storageFailure(queue.ErrStorage, err)
 	}
 	lease.DialogueID = dialogueID
 	lease.WorkerID = request.WorkerID
@@ -94,7 +94,7 @@ func (q *TaskQueue) Heartbeat(ctx context.Context, request queue.HeartbeatReques
 		return expiresAt, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, queue.ErrStorage
+		return time.Time{}, storageFailure(queue.ErrStorage, err)
 	}
 	return time.Time{}, q.classifyHeartbeat(ctx, request)
 }
@@ -113,7 +113,7 @@ func (q *TaskQueue) classifyHeartbeat(ctx context.Context, request queue.Heartbe
 		return queue.ErrLeaseLost
 	}
 	if err != nil {
-		return queue.ErrStorage
+		return storageFailure(queue.ErrStorage, err)
 	}
 	if status == "leased" && worker != nil && *worker == request.Lease.WorkerID && token == int64(request.Lease.Token) && active {
 		return queue.ErrInvalidLeaseInterval
@@ -164,7 +164,7 @@ func (q *TaskQueue) Terminal(ctx context.Context, tx pgx.Tx, request queue.Termi
 		return queue.TerminalApplied, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", queue.ErrStorage
+		return "", storageFailure(queue.ErrStorage, err)
 	}
 	return q.classifyTerminal(ctx, tx, request)
 }
@@ -185,7 +185,7 @@ func (q *TaskQueue) classifyTerminal(ctx context.Context, tx pgx.Tx, request que
 		return "", queue.ErrLeaseLost
 	}
 	if err != nil {
-		return "", queue.ErrStorage
+		return "", storageFailure(queue.ErrStorage, err)
 	}
 	if token != int64(request.Lease.Token) || terminalWorker == nil || *terminalWorker != request.Lease.WorkerID {
 		return "", queue.ErrLeaseLost
