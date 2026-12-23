@@ -24,7 +24,7 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 		finalizationPolicy = e2eFinalizationPolicy()
 	}
 	queueStore := pgstore.NewTaskQueue(pool)
-	recoveryStore, err := pgstore.NewTaskRecovery(pool, policy, recovery.NoJitter{})
+	recoveryStore, err := pgstore.NewTaskRecovery(pool, policy, recovery.UniformJitter{})
 	if err != nil {
 		return worker.Components{}, errors.New("recovery configuration is invalid")
 	}
@@ -131,7 +131,7 @@ func e2eFinalizationPolicy() appfinal.Policy {
 
 func newRunner(kind queue.Kind, processConfig config.Worker, policy recovery.Policy, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, handler worker.Handler, metrics *observability.Metrics, logger observability.Logger) (*worker.Runner, error) {
 	runner, err := worker.NewRunner(
-		kind, processConfig.WorkerID, policy, recovery.NoJitter{}, worker.SystemClock{},
+		kind, processConfig.WorkerID, policy, recovery.UniformJitter{}, worker.SystemClock{},
 		worker.SystemTickerFactory{}, worker.SystemTimerFactory{}, queueStore, recoveryStore, handler,
 		processConfig.PollInterval, processConfig.DrainTimeout,
 	)

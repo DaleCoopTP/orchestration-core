@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/queue"
@@ -59,6 +60,15 @@ type JitterSource interface {
 	Apply(time.Duration, float64) time.Duration
 }
 
+// UniformJitter spreads a delay evenly over value ± fraction so that workers
+// started together, or tasks failed by one outage, do not act in lockstep.
+type UniformJitter struct{}
+
+func (UniformJitter) Apply(value time.Duration, fraction float64) time.Duration {
+	return time.Duration(float64(value) * (1 + fraction*(2*rand.Float64()-1)))
+}
+
+// NoJitter keeps delays exact for tests.
 type NoJitter struct{}
 
 func (NoJitter) Apply(value time.Duration, _ float64) time.Duration { return value }
