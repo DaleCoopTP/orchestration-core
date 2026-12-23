@@ -52,7 +52,7 @@ func run(ctx context.Context, lookup func(string) string) error {
 		return errors.New("database schema is not ready")
 	}
 
-	creator := runapp.NewService(registry, pgstore.NewRunCreator(pool), runapp.UUIDv7Source{}, runapp.RandomSeedSource{}, runapp.SystemClock{})
+	creator := runapp.NewService(registry, pgstore.NewRunCreator(pool), runapp.UUIDv7Source{}, runapp.RandomSeedSource{})
 	api := httpapi.New(processConfig.APIKey, creator, pgstore.NewRunReader(pool), httpapi.UUIDRequestIDs{})
 	metricRegistry := prometheus.NewRegistry()
 	metrics, err := observability.NewMetrics(metricRegistry, "api")

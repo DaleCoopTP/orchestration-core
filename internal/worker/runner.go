@@ -89,7 +89,7 @@ func NewRunner(
 	pollPeriod time.Duration,
 	drainTimeout time.Duration,
 ) (*Runner, error) {
-	identityProbe := queue.ClaimRequest{Kind: kind, WorkerID: workerID, Now: time.Unix(1, 0), LeaseDuration: policy.TaskLease}
+	identityProbe := queue.ClaimRequest{Kind: kind, WorkerID: workerID, LeaseDuration: policy.TaskLease}
 	if identityProbe.Validate() != nil || policy.Validate() != nil || jitter == nil || clock == nil ||
 		tickers == nil || timers == nil || store == nil || resolver == nil || handler == nil || pollPeriod <= 0 || drainTimeout <= 0 {
 		return nil, recovery.ErrInvalidPolicy
@@ -159,9 +159,8 @@ func (r *Runner) Run(ctx context.Context) error {
 				continue
 			}
 			for active < r.policy.PoolSize && ctx.Err() == nil {
-				now := r.clock.Now()
 				lease, found, err := r.store.Claim(ctx, queue.ClaimRequest{
-					Kind: r.kind, WorkerID: r.workerID, Now: now, LeaseDuration: r.policy.TaskLease,
+					Kind: r.kind, WorkerID: r.workerID, LeaseDuration: r.policy.TaskLease,
 				})
 				if err != nil {
 					if r.observer != nil {
@@ -230,14 +229,13 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 				}
 				return ErrOperational
 			}
-			now := r.clock.Now()
-			request := recovery.FailureRequest{Lease: lease, Now: now, Failure: failure}
+			request := recovery.FailureRequest{Lease: lease, Failure: failure}
 			if failure.Retryability() == recovery.Retryable {
 				delay, err := r.policy.RetryDelay(lease.Kind, lease.Attempt, r.jitter)
 				if err != nil {
 					return ErrOperational
 				}
-				request.NextAttemptAt = now.Add(delay)
+				request.RetryAfter = delay
 			}
 			if _, err := r.resolver.ResolveFailure(ctx, request); err != nil && !errors.Is(err, queue.ErrLeaseLost) {
 				if r.observer != nil {
@@ -250,10 +248,9 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease) error {
 			}
 			return nil
 		case <-heartbeat.C():
-			now := r.clock.Now()
 			heartbeatCtx, cancel := context.WithTimeout(ctx, r.policy.HeartbeatTimeout)
 			_, err := r.store.Heartbeat(heartbeatCtx, queue.HeartbeatRequest{
-				Lease: lease, Now: now, LeaseDuration: r.policy.TaskLease,
+				Lease: lease, LeaseDuration: r.policy.TaskLease,
 			})
 			cancel()
 			if err == nil {

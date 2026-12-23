@@ -31,10 +31,6 @@ func (s *dialogueIDs) NewID() (uuid.UUID, error) {
 	return value, nil
 }
 
-type dialogueClock struct{ now time.Time }
-
-func (c dialogueClock) Now() time.Time { return c.now }
-
 type stoppingAdapters struct{ events *[]string }
 
 func (a stoppingAdapters) Simulate(_ context.Context, q inference.SimulatorRequest) (inference.SimulatorResponse, error) {
@@ -53,12 +49,12 @@ func (a stoppingAdapters) Reply(_ context.Context, q inference.ClientRequest) (i
 func assertDialogueProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	t.Run("dialogue success bundle is atomic and replayable", func(t *testing.T) {
-		lease, now := prepareDialogueLease(t, ctx, pool, "dialogue-happy")
+		lease := prepareDialogueLease(t, ctx, pool, "dialogue-happy")
 		store := pgstore.NewDialogueStore(pool)
 		dialogueID, judgeID := uuid.New(), uuid.New()
 		events := []string{}
 		adapters := stoppingAdapters{&events}
-		service := appdialogue.NewService(store, store, appdialogue.StaticSimulatorResolver{Mode: "deterministic", Simulator: adapters}, adapters, &dialogueIDs{values: []uuid.UUID{dialogueID, judgeID}}, dialogueClock{now.Add(time.Second)})
+		service := appdialogue.NewService(store, store, appdialogue.StaticSimulatorResolver{Mode: "deterministic", Simulator: adapters}, adapters, &dialogueIDs{values: []uuid.UUID{dialogueID, judgeID}})
 		if err := service.Handle(ctx, lease); err != nil {
 			t.Fatalf("Handle() = %v", err)
 		}
@@ -83,8 +79,8 @@ func assertDialogueProcessing(t *testing.T, ctx context.Context, pool *pgxpool.P
 	})
 
 	t.Run("rollback leaves no partial effects", func(t *testing.T) {
-		lease, now := prepareDialogueLease(t, ctx, pool, "dialogue-rollback")
-		success := dialogueSuccess(t, lease, uuid.New(), lease.TaskID, now.Add(time.Second))
+		lease := prepareDialogueLease(t, ctx, pool, "dialogue-rollback")
+		success := dialogueSuccess(t, lease, uuid.New(), lease.TaskID)
 		if err := pgstore.NewDialogueStore(pool).CommitDialogue(ctx, success); !errors.Is(err, appdialogue.ErrIntegrity) {
 			t.Fatalf("CommitDialogue() = %v", err)
 		}
@@ -92,26 +88,26 @@ func assertDialogueProcessing(t *testing.T, ctx context.Context, pool *pgxpool.P
 	})
 
 	t.Run("stale and expired leases cannot commit", func(t *testing.T) {
-		lease, now := prepareDialogueLease(t, ctx, pool, "dialogue-fencing")
+		lease := prepareDialogueLease(t, ctx, pool, "dialogue-fencing")
 		store := pgstore.NewDialogueStore(pool)
 		stale := lease
 		stale.Token++
-		if err := store.CommitDialogue(ctx, dialogueSuccess(t, stale, uuid.New(), uuid.New(), now.Add(time.Second))); !errors.Is(err, queue.ErrLeaseLost) {
+		if err := store.CommitDialogue(ctx, dialogueSuccess(t, stale, uuid.New(), uuid.New())); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("stale commit = %v", err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE tasks SET lease_started_at = created_at, lease_expires_at = created_at + interval '1 microsecond' WHERE id = $1`, lease.TaskID); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.CommitDialogue(ctx, dialogueSuccess(t, lease, uuid.New(), uuid.New(), now)); !errors.Is(err, queue.ErrLeaseLost) {
+		if err := store.CommitDialogue(ctx, dialogueSuccess(t, lease, uuid.New(), uuid.New())); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("expired commit = %v", err)
 		}
 		assertDialogueBaseState(t, ctx, pool, lease, 0, 0)
 	})
 
 	t.Run("concurrent duplicate has one semantic result and conflict is rejected", func(t *testing.T) {
-		lease, now := prepareDialogueLease(t, ctx, pool, "dialogue-concurrent")
+		lease := prepareDialogueLease(t, ctx, pool, "dialogue-concurrent")
 		store := pgstore.NewDialogueStore(pool)
-		success := dialogueSuccess(t, lease, uuid.New(), uuid.New(), now.Add(time.Second))
+		success := dialogueSuccess(t, lease, uuid.New(), uuid.New())
 		start := make(chan struct{})
 		results := make(chan error, 2)
 		var wg sync.WaitGroup
@@ -141,7 +137,7 @@ func assertDialogueProcessing(t *testing.T, ctx context.Context, pool *pgxpool.P
 	})
 }
 
-func prepareDialogueLease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, worker string) (queue.Lease, time.Time) {
+func prepareDialogueLease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, worker string) queue.Lease {
 	t.Helper()
 	resetQueueGraph(t, ctx, pool)
 	runID, itemID, taskID := uuid.New(), uuid.New(), uuid.New()
@@ -155,15 +151,14 @@ func prepareDialogueLease(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	}
 	insertPendingItem(t, ctx, pool, itemID.String(), runID.String(), 0, 0)
 	insertPendingTask(t, ctx, pool, taskID.String(), "dialogue", runID.String(), itemID.String(), "")
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	lease, found, err := pgstore.NewTaskQueue(pool).Claim(ctx, queue.ClaimRequest{Kind: queue.Dialogue, WorkerID: worker, Now: now, LeaseDuration: time.Minute})
+	lease, found, err := pgstore.NewTaskQueue(pool).Claim(ctx, queue.ClaimRequest{Kind: queue.Dialogue, WorkerID: worker, LeaseDuration: time.Minute})
 	if err != nil || !found {
 		t.Fatalf("claim = %t/%v", found, err)
 	}
-	return lease, now
+	return lease
 }
 
-func dialogueSuccess(t *testing.T, lease queue.Lease, dialogueID, judgeID uuid.UUID, completed time.Time) appdialogue.Success {
+func dialogueSuccess(t *testing.T, lease queue.Lease, dialogueID, judgeID uuid.UUID) appdialogue.Success {
 	t.Helper()
 	transcript, err := appdialogue.NewTranscript([]appdialogue.TranscriptPair{{Turn: 1, SimulatorMessage: "simulator", ClientMessage: "client"}})
 	if err != nil {
@@ -173,7 +168,7 @@ func dialogueSuccess(t *testing.T, lease queue.Lease, dialogueID, judgeID uuid.U
 	if err != nil {
 		t.Fatal(err)
 	}
-	return appdialogue.Success{Lease: lease, DialogueID: dialogueID, JudgeTaskID: judgeID, TranscriptVersion: appdialogue.TranscriptVersionV1, Transcript: encoded, TranscriptDigest: digest, StopReason: "synthetic_complete", CompletedPairs: 1, CompletedAt: completed}
+	return appdialogue.Success{Lease: lease, DialogueID: dialogueID, JudgeTaskID: judgeID, TranscriptVersion: appdialogue.TranscriptVersionV1, Transcript: encoded, TranscriptDigest: digest, StopReason: "synthetic_complete", CompletedPairs: 1}
 }
 
 func assertDialogueBaseState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lease queue.Lease, wantDialogues, wantJudges int) {

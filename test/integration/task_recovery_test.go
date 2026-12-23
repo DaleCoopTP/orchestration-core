@@ -24,21 +24,21 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		t.Fatalf("create task recovery: %v", err)
 	}
 	queueStore := pgstore.NewTaskQueue(pool)
-	now := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
+	now := databaseTime(t, ctx, pool)
 
 	t.Run("current retryable failure schedules kind backoff", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
-		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "retry-worker", now)
+		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "retry-worker")
 		failure := handlerFailure(t, recovery.Retryable, domain.FailureStageDialogue, "temporarily_unavailable")
-		nextAttempt := now.Add(policy.DialogueRetryBase)
+		before := databaseTime(t, ctx, pool)
 		resolution, err := recoverer.ResolveFailure(ctx, recovery.FailureRequest{
-			Lease: lease, Now: now.Add(time.Second), Failure: failure, NextAttemptAt: nextAttempt,
+			Lease: lease, Failure: failure, RetryAfter: policy.DialogueRetryBase,
 		})
 		if err != nil || resolution != recovery.ResolutionRequeued {
 			t.Fatalf("retry resolution/error = %q/%v", resolution, err)
 		}
-		assertTaskState(t, ctx, pool, lease.TaskID, "pending", 1, 1, nextAttempt)
+		assertTaskState(t, ctx, pool, lease.TaskID, "pending", 1, 1, before.Add(policy.DialogueRetryBase), databaseTime(t, ctx, pool).Add(policy.DialogueRetryBase))
 	})
 
 	t.Run("exhausted retryable failure dead letters item", func(t *testing.T) {
@@ -47,10 +47,10 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		if _, err := pool.Exec(ctx, "UPDATE tasks SET attempts = 2, lease_token = 2 WHERE id = $1", taskID); err != nil {
 			t.Fatalf("prepare exhausted task: %v", err)
 		}
-		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "exhaust-worker", now)
+		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "exhaust-worker")
 		failure := handlerFailure(t, recovery.Retryable, domain.FailureStageDialogue, "temporarily_unavailable")
 		resolution, err := recoverer.ResolveFailure(ctx, recovery.FailureRequest{
-			Lease: lease, Now: now.Add(time.Second), Failure: failure, NextAttemptAt: now.Add(policy.DialogueRetryBase),
+			Lease: lease, Failure: failure, RetryAfter: policy.DialogueRetryBase,
 		})
 		if err != nil || resolution != recovery.ResolutionDeadLetter {
 			t.Fatalf("exhausted resolution/error = %q/%v", resolution, err)
@@ -62,10 +62,10 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("permanent dialogue failure fails item without artifacts", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
-		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "permanent-dialogue-worker", now)
+		lease := mustClaim(t, ctx, queueStore, queue.Dialogue, "permanent-dialogue-worker")
 		failure := handlerFailure(t, recovery.Permanent, domain.FailureStageDialogue, "invalid_context")
 		resolution, err := recoverer.ResolveFailure(ctx, recovery.FailureRequest{
-			Lease: lease, Now: now.Add(time.Second), Failure: failure,
+			Lease: lease, Failure: failure,
 		})
 		if err != nil || resolution != recovery.ResolutionFailed {
 			t.Fatalf("permanent dialogue resolution/error = %q/%v", resolution, err)
@@ -77,10 +77,10 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("permanent judge failure fails item", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		insertQueueTask(t, ctx, pool, queue.Judge, now, now)
-		lease := mustClaim(t, ctx, queueStore, queue.Judge, "judge-worker", now)
+		lease := mustClaim(t, ctx, queueStore, queue.Judge, "judge-worker")
 		failure := handlerFailure(t, recovery.Permanent, domain.FailureStageJudge, "invalid_response")
 		resolution, err := recoverer.ResolveFailure(ctx, recovery.FailureRequest{
-			Lease: lease, Now: now.Add(time.Second), Failure: failure,
+			Lease: lease, Failure: failure,
 		})
 		if err != nil || resolution != recovery.ResolutionFailed {
 			t.Fatalf("permanent resolution/error = %q/%v", resolution, err)
@@ -96,13 +96,13 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			t.Fatalf("reap summary/error = %+v/%v", summary, err)
 		}
 		if _, err := queueStore.Heartbeat(ctx, queue.HeartbeatRequest{
-			Lease: lease, Now: time.Now().UTC(), LeaseDuration: policy.TaskLease,
+			Lease: lease, LeaseDuration: policy.TaskLease,
 		}); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("stale heartbeat error = %v", err)
 		}
 		failure := handlerFailure(t, recovery.Permanent, domain.FailureStageDialogue, "abandoned")
 		if _, err := recoverer.ResolveFailure(ctx, recovery.FailureRequest{
-			Lease: lease, Now: time.Now().UTC(), Failure: failure,
+			Lease: lease, Failure: failure,
 		}); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("stale failure error = %v", err)
 		}
@@ -118,25 +118,39 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		assertTerminalTaskAndItem(t, ctx, pool, lease.TaskID, "dead_letter", "queue", "lease_expired")
 	})
 
+	noGrace := policy
+	noGrace.ReclaimGrace = 0
+	eagerRecoverer, err := pgstore.NewTaskRecovery(pool, noGrace, recovery.NoJitter{})
+	if err != nil {
+		t.Fatalf("create eager task recovery: %v", err)
+	}
+
 	t.Run("heartbeat extension protects lease from reaper", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		databaseNow := databaseTime(t, ctx, pool)
-		lease := insertLeasedTask(t, ctx, pool, queue.Dialogue, 1, "heartbeat-owner", databaseNow.Add(-time.Minute), databaseNow.Add(-5*time.Second))
-		if _, err := queueStore.Heartbeat(ctx, queue.HeartbeatRequest{
-			Lease: lease, Now: databaseNow.Add(-6 * time.Second), LeaseDuration: policy.TaskLease,
-		}); err != nil {
+		originalExpiry := databaseNow.Add(500 * time.Millisecond)
+		lease := insertLeasedTask(t, ctx, pool, queue.Dialogue, 1, "heartbeat-owner", databaseNow.Add(-time.Minute), originalExpiry)
+		if _, err := queueStore.Heartbeat(ctx, queue.HeartbeatRequest{Lease: lease, LeaseDuration: policy.TaskLease}); err != nil {
 			t.Fatalf("extend current lease: %v", err)
 		}
-		summary, err := recoverer.ReapExpired(ctx)
+		for databaseTime(t, ctx, pool).Before(originalExpiry) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		summary, err := eagerRecoverer.ReapExpired(ctx)
 		if err != nil || summary.Count() != 0 {
 			t.Fatalf("protected reap summary/error = %+v/%v", summary, err)
 		}
 	})
 
-	t.Run("terminal writer and reaper have one winner", func(t *testing.T) {
+	t.Run("expired lease cannot be extended", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
-		databaseNow := databaseTime(t, ctx, pool)
-		lease := insertLeasedTask(t, ctx, pool, queue.Dialogue, 1, "race-owner", databaseNow.Add(-2*time.Minute), databaseNow.Add(-30*time.Second))
+		lease := insertExpiredLease(t, ctx, pool, queue.Dialogue, 1, "late-owner")
+		if _, err := queueStore.Heartbeat(ctx, queue.HeartbeatRequest{Lease: lease, LeaseDuration: policy.TaskLease}); !errors.Is(err, queue.ErrLeaseLost) {
+			t.Fatalf("late heartbeat error = %v", err)
+		}
+	})
+
+	t.Run("terminal writer and reaper have one winner", func(t *testing.T) {
 		safe, err := domain.NewSafeFailure(domain.FailureStageDialogue, "invalid_response")
 		if err != nil {
 			t.Fatalf("terminal safe failure: %v", err)
@@ -145,50 +159,33 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		if err != nil {
 			t.Fatalf("terminal outcome: %v", err)
 		}
-		start := make(chan struct{})
-		terminalResult := make(chan error, 1)
-		reaperResult := make(chan recovery.ReapSummary, 1)
-		reaperError := make(chan error, 1)
-		go func() {
-			<-start
-			tx, beginErr := pool.Begin(ctx)
-			if beginErr != nil {
-				terminalResult <- beginErr
-				return
+		// The writer lands before, around and after the lease expiry while the
+		// reaper polls continuously. Exactly one of them may own the outcome.
+		for attempt := range 12 {
+			resetQueueGraph(t, ctx, pool)
+			databaseNow := databaseTime(t, ctx, pool)
+			lease := insertLeasedTask(t, ctx, pool, queue.Dialogue, 1, "race-owner", databaseNow.Add(-time.Minute), databaseNow.Add(40*time.Millisecond))
+			terminalResult := make(chan error, 1)
+			go func() {
+				time.Sleep(time.Duration(attempt) * 5 * time.Millisecond)
+				terminalResult <- failTaskAndItem(ctx, pool, queueStore, lease, outcome)
+			}()
+			reaped := 0
+			deadline := time.Now().Add(250 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				summary, reapErr := eagerRecoverer.ReapExpired(ctx)
+				if reapErr != nil {
+					t.Fatalf("reap: %v", reapErr)
+				}
+				reaped += summary.Count()
 			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			_, terminalErr := queueStore.Terminal(ctx, tx, queue.TerminalRequest{
-				Lease: lease, Now: databaseNow.Add(-45 * time.Second), Outcome: outcome,
-			})
-			if terminalErr == nil {
-				_, terminalErr = tx.Exec(ctx, `
-						UPDATE run_items SET status = 'failed', failure_stage = 'dialogue',
-							failure_code = 'invalid_response', completed_at = clock_timestamp()
-						WHERE id = $1
-					`, lease.RunItemID)
+			terminalErr := <-terminalResult
+			if (terminalErr == nil) == (reaped == 1) || reaped > 1 {
+				t.Fatalf("attempt %d: terminal error = %v, reaped = %d", attempt, terminalErr, reaped)
 			}
-			if terminalErr == nil {
-				terminalErr = tx.Commit(ctx)
+			if terminalErr != nil && !errors.Is(terminalErr, queue.ErrLeaseLost) {
+				t.Fatalf("attempt %d: terminal loser error = %v", attempt, terminalErr)
 			}
-			terminalResult <- terminalErr
-		}()
-		go func() {
-			<-start
-			summary, reapErr := recoverer.ReapExpired(ctx)
-			reaperResult <- summary
-			reaperError <- reapErr
-		}()
-		close(start)
-		terminalErr := <-terminalResult
-		summary := <-reaperResult
-		reapErr := <-reaperError
-		terminalWon := terminalErr == nil
-		reaperWon := reapErr == nil && summary.Count() == 1
-		if terminalWon == reaperWon {
-			t.Fatalf("terminal/reaper winners = %t/%t, errors = %v/%v summary=%+v", terminalWon, reaperWon, terminalErr, reapErr, summary)
-		}
-		if terminalErr != nil && !errors.Is(terminalErr, queue.ErrLeaseLost) {
-			t.Fatalf("terminal loser error = %v", terminalErr)
 		}
 	})
 
@@ -208,6 +205,25 @@ func assertTaskRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	})
 }
 
+func failTaskAndItem(ctx context.Context, pool *pgxpool.Pool, store *pgstore.TaskQueue, lease queue.Lease, outcome queue.TerminalOutcome) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := store.Terminal(ctx, tx, queue.TerminalRequest{Lease: lease, Outcome: outcome}); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE run_items SET status = 'failed', failure_stage = 'dialogue',
+			failure_code = 'invalid_response', completed_at = clock_timestamp()
+		WHERE id = $1
+	`, lease.RunItemID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func assertNoDialogueArtifacts(t *testing.T, ctx context.Context, pool *pgxpool.Pool, itemID uuid.UUID) {
 	t.Helper()
 	var dialogues, judges int
@@ -222,9 +238,9 @@ func assertNoDialogueArtifacts(t *testing.T, ctx context.Context, pool *pgxpool.
 	}
 }
 
-func mustClaim(t *testing.T, ctx context.Context, store *pgstore.TaskQueue, kind queue.Kind, worker string, now time.Time) queue.Lease {
+func mustClaim(t *testing.T, ctx context.Context, store *pgstore.TaskQueue, kind queue.Kind, worker string) queue.Lease {
 	t.Helper()
-	lease, found, err := store.Claim(ctx, queue.ClaimRequest{Kind: kind, WorkerID: worker, Now: now, LeaseDuration: recovery.DefaultPolicy().TaskLease})
+	lease, found, err := store.Claim(ctx, queue.ClaimRequest{Kind: kind, WorkerID: worker, LeaseDuration: recovery.DefaultPolicy().TaskLease})
 	if err != nil || !found {
 		t.Fatalf("claim %s = %t/%v", kind, found, err)
 	}
@@ -278,7 +294,7 @@ func insertLeasedTask(t *testing.T, ctx context.Context, pool *pgxpool.Pool, kin
 	return lease
 }
 
-func assertTaskState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, taskID uuid.UUID, status string, attempts int, token int64, next time.Time) {
+func assertTaskState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, taskID uuid.UUID, status string, attempts int, token int64, earliest, latest time.Time) {
 	t.Helper()
 	var gotStatus string
 	var gotAttempts int
@@ -291,7 +307,7 @@ func assertTaskState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, task
 	`, taskID).Scan(&gotStatus, &gotAttempts, &gotToken, &nextAttempt, &worker); err != nil {
 		t.Fatalf("read task state: %v", err)
 	}
-	if gotStatus != status || gotAttempts != attempts || gotToken != token || !nextAttempt.Equal(next) || worker != nil {
+	if gotStatus != status || gotAttempts != attempts || gotToken != token || nextAttempt.Before(earliest) || nextAttempt.After(latest) || worker != nil {
 		t.Fatalf("task state = %s/%d/%d/%v/%v", gotStatus, gotAttempts, gotToken, nextAttempt, worker)
 	}
 }

@@ -17,16 +17,16 @@ import (
 
 func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
-	now := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
+	now := databaseTime(t, ctx, pool)
 	store := pgstore.NewTaskQueue(pool)
 
 	t.Run("empty and future queue return no work", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
-		if _, found, err := store.Claim(ctx, claim(queue.Dialogue, "worker-empty", now)); err != nil || found {
+		if _, found, err := store.Claim(ctx, claim(queue.Dialogue, "worker-empty")); err != nil || found {
 			t.Fatalf("empty claim found/error = %t/%v", found, err)
 		}
-		insertQueueTask(t, ctx, pool, queue.Dialogue, now.Add(time.Minute), now)
-		if _, found, err := store.Claim(ctx, claim(queue.Dialogue, "worker-future", now)); err != nil || found {
+		insertQueueTask(t, ctx, pool, queue.Dialogue, now.Add(time.Hour), now)
+		if _, found, err := store.Claim(ctx, claim(queue.Dialogue, "worker-future")); err != nil || found {
 			t.Fatalf("future claim found/error = %t/%v", found, err)
 		}
 	})
@@ -45,7 +45,7 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 			worker := worker
 			go func() {
 				<-start
-				lease, found, err := store.Claim(ctx, claim(queue.Dialogue, worker, now))
+				lease, found, err := store.Claim(ctx, claim(queue.Dialogue, worker))
 				results <- result{lease: lease, found: found, err: err}
 			}()
 		}
@@ -68,6 +68,20 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 		}
 	})
 
+	t.Run("lease interval follows the database clock", func(t *testing.T) {
+		resetQueueGraph(t, ctx, pool)
+		before := databaseTime(t, ctx, pool)
+		insertQueueTask(t, ctx, pool, queue.Dialogue, before, before)
+		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "clock-worker"))
+		if err != nil || !found {
+			t.Fatalf("claim = %t/%v", found, err)
+		}
+		after := databaseTime(t, ctx, pool)
+		if lease.StartedAt.Before(before) || lease.StartedAt.After(after) || !lease.ExpiresAt.Equal(lease.StartedAt.Add(time.Minute)) {
+			t.Fatalf("lease %v..%v is not anchored to database time %v..%v", lease.StartedAt, lease.ExpiresAt, before, after)
+		}
+	})
+
 	t.Run("two workers claim two different tasks", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
@@ -79,7 +93,7 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 			worker := worker
 			go func() {
 				<-start
-				lease, found, err := store.Claim(ctx, claim(queue.Dialogue, worker, now))
+				lease, found, err := store.Claim(ctx, claim(queue.Dialogue, worker))
 				if err == nil && !found {
 					err = errors.New("no task claimed")
 				}
@@ -112,7 +126,7 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 		if _, err := lockTx.Exec(ctx, "SELECT id FROM tasks WHERE id = $1 FOR UPDATE", oldest); err != nil {
 			t.Fatalf("lock oldest task: %v", err)
 		}
-		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "worker-next", now))
+		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "worker-next"))
 		if err != nil || !found || lease.TaskID != next {
 			t.Fatalf("claim with oldest locked = %s/%t/%v, want %s", lease.TaskID, found, err, next)
 		}
@@ -122,11 +136,11 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 		resetQueueGraph(t, ctx, pool)
 		dialogueTask := insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
 		judgeTask := insertQueueTask(t, ctx, pool, queue.Judge, now, now)
-		judgeLease, found, err := store.Claim(ctx, claim(queue.Judge, "judge-worker", now))
+		judgeLease, found, err := store.Claim(ctx, claim(queue.Judge, "judge-worker"))
 		if err != nil || !found || judgeLease.TaskID != judgeTask || judgeLease.Kind != queue.Judge {
 			t.Fatalf("judge claim = %+v/%t/%v", judgeLease, found, err)
 		}
-		dialogueLease, found, err := store.Claim(ctx, claim(queue.Dialogue, "dialogue-worker", now))
+		dialogueLease, found, err := store.Claim(ctx, claim(queue.Dialogue, "dialogue-worker"))
 		if err != nil || !found || dialogueLease.TaskID != dialogueTask || dialogueLease.Kind != queue.Dialogue {
 			t.Fatalf("dialogue claim = %+v/%t/%v", dialogueLease, found, err)
 		}
@@ -135,26 +149,25 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 	t.Run("heartbeat and terminal writes require current lease", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
-		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "current-worker", now))
+		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "current-worker"))
 		if err != nil || !found {
 			t.Fatalf("claim heartbeat task = %t/%v", found, err)
 		}
-		heartbeatAt := now.Add(30 * time.Second)
-		expiresAt, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: lease, Now: heartbeatAt, LeaseDuration: 2 * time.Minute})
+		expiresAt, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: lease, LeaseDuration: 2 * time.Minute})
 		if err != nil || !expiresAt.After(lease.ExpiresAt) {
 			t.Fatalf("heartbeat expiry/error = %v/%v", expiresAt, err)
 		}
-		if _, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: lease, Now: heartbeatAt, LeaseDuration: time.Minute}); !errors.Is(err, queue.ErrInvalidLeaseInterval) {
+		if _, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: lease, LeaseDuration: time.Minute}); !errors.Is(err, queue.ErrInvalidLeaseInterval) {
 			t.Fatalf("non-extending heartbeat error = %v", err)
 		}
 		wrongWorker := lease
 		wrongWorker.WorkerID = "wrong-worker"
-		if _, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: wrongWorker, Now: heartbeatAt, LeaseDuration: 3 * time.Minute}); !errors.Is(err, queue.ErrLeaseLost) {
+		if _, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: wrongWorker, LeaseDuration: 3 * time.Minute}); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("wrong-worker heartbeat error = %v", err)
 		}
 		stale := lease
 		stale.Token++
-		if _, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: stale, Now: heartbeatAt, LeaseDuration: 3 * time.Minute}); !errors.Is(err, queue.ErrLeaseLost) {
+		if _, err := store.Heartbeat(ctx, queue.HeartbeatRequest{Lease: stale, LeaseDuration: 3 * time.Minute}); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("stale-token heartbeat error = %v", err)
 		}
 		digest := digest32('f')
@@ -166,19 +179,18 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 		if err != nil {
 			t.Fatalf("failed outcome: %v", err)
 		}
-		terminalAt := heartbeatAt.Add(time.Second)
 		terminalTx, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin terminal transaction: %v", err)
 		}
 		defer func() { _ = terminalTx.Rollback(ctx) }()
-		if _, err := store.Terminal(ctx, terminalTx, queue.TerminalRequest{Lease: wrongWorker, Now: terminalAt, Outcome: outcome}); !errors.Is(err, queue.ErrLeaseLost) {
+		if _, err := store.Terminal(ctx, terminalTx, queue.TerminalRequest{Lease: wrongWorker, Outcome: outcome}); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("wrong-worker terminal error = %v", err)
 		}
-		if _, err := store.Terminal(ctx, terminalTx, queue.TerminalRequest{Lease: stale, Now: terminalAt, Outcome: outcome}); !errors.Is(err, queue.ErrLeaseLost) {
+		if _, err := store.Terminal(ctx, terminalTx, queue.TerminalRequest{Lease: stale, Outcome: outcome}); !errors.Is(err, queue.ErrLeaseLost) {
 			t.Fatalf("stale-token terminal error = %v", err)
 		}
-		if result, err := store.Terminal(ctx, terminalTx, queue.TerminalRequest{Lease: lease, Now: terminalAt, Outcome: outcome}); err != nil || result != queue.TerminalApplied {
+		if result, err := store.Terminal(ctx, terminalTx, queue.TerminalRequest{Lease: lease, Outcome: outcome}); err != nil || result != queue.TerminalApplied {
 			t.Fatalf("current terminal result/error = %q/%v", result, err)
 		}
 	})
@@ -186,7 +198,7 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 	t.Run("terminal replay distinguishes identical and conflicting outcomes", func(t *testing.T) {
 		resetQueueGraph(t, ctx, pool)
 		insertQueueTask(t, ctx, pool, queue.Dialogue, now, now)
-		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "replay-worker", now))
+		lease, found, err := store.Claim(ctx, claim(queue.Dialogue, "replay-worker"))
 		if err != nil || !found {
 			t.Fatalf("claim replay task = %t/%v", found, err)
 		}
@@ -195,7 +207,7 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 			t.Fatalf("begin replay transaction: %v", err)
 		}
 		defer func() { _ = terminalTx.Rollback(ctx) }()
-		request := queue.TerminalRequest{Lease: lease, Now: now.Add(time.Second), Outcome: queue.Done(digest32('a'))}
+		request := queue.TerminalRequest{Lease: lease, Outcome: queue.Done(digest32('a'))}
 		if result, err := store.Terminal(ctx, terminalTx, request); err != nil || result != queue.TerminalApplied {
 			t.Fatalf("initial terminal result/error = %q/%v", result, err)
 		}
@@ -214,8 +226,8 @@ func assertTaskQueueLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.P
 	})
 }
 
-func claim(kind queue.Kind, worker string, now time.Time) queue.ClaimRequest {
-	return queue.ClaimRequest{Kind: kind, WorkerID: worker, Now: now, LeaseDuration: time.Minute}
+func claim(kind queue.Kind, worker string) queue.ClaimRequest {
+	return queue.ClaimRequest{Kind: kind, WorkerID: worker, LeaseDuration: time.Minute}
 }
 
 func resetQueueGraph(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
@@ -246,8 +258,8 @@ func insertQueueTask(t *testing.T, ctx context.Context, pool *pgxpool.Pool, kind
 			t.Fatalf("insert completed dialogue task: %v", err)
 		}
 		if _, err := pool.Exec(ctx, `
-			UPDATE run_items SET status = 'dialogue_done', dialogue_completed_at = $2 WHERE id = $1
-		`, itemID, createdAt); err != nil {
+			UPDATE run_items SET status = 'dialogue_done', dialogue_completed_at = clock_timestamp() WHERE id = $1
+		`, itemID); err != nil {
 			t.Fatalf("mark queue item dialogue done: %v", err)
 		}
 		if _, err := pool.Exec(ctx, `

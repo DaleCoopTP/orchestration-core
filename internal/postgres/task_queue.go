@@ -23,17 +23,18 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 	if err := request.Validate(); err != nil {
 		return queue.Lease{}, false, err
 	}
-	expiresAt := request.Now.Add(request.LeaseDuration)
 	var lease queue.Lease
 	var dialogueID *uuid.UUID
 	var token int64
 	err := q.pool.QueryRow(ctx, `
-		WITH candidate AS (
+		WITH clock AS MATERIALIZED (
+			SELECT clock_timestamp() AS now
+		), candidate AS (
 			SELECT id
 			FROM tasks
 			WHERE kind = $1
 			  AND status = 'pending'
-			  AND next_attempt_at <= $2
+			  AND next_attempt_at <= (SELECT now FROM clock)
 			  AND attempts < max_attempts
 			ORDER BY next_attempt_at, created_at, id
 			FOR UPDATE SKIP LOCKED
@@ -43,17 +44,17 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 		SET status = 'leased',
 			attempts = task.attempts + 1,
 			lease_token = task.lease_token + 1,
-			leased_worker = $3,
-			lease_started_at = $2,
-			lease_expires_at = $4,
+			leased_worker = $2,
+			lease_started_at = clock.now,
+			lease_expires_at = clock.now + ($3 * interval '1 microsecond'),
 			next_attempt_at = NULL,
-			updated_at = $2
-		FROM candidate
+			updated_at = clock.now
+		FROM candidate, clock
 		WHERE task.id = candidate.id
 		RETURNING task.id, task.run_id, task.run_item_id, task.dialogue_id,
 			task.kind, task.attempts, task.lease_token, task.lease_started_at,
 			task.lease_expires_at
-	`, request.Kind, request.Now, request.WorkerID, expiresAt).Scan(
+	`, request.Kind, request.WorkerID, request.LeaseDuration.Microseconds()).Scan(
 		&lease.TaskID, &lease.RunID, &lease.RunItemID, &dialogueID, &lease.Kind,
 		&lease.Attempt, &token, &lease.StartedAt, &lease.ExpiresAt,
 	)
@@ -73,44 +74,48 @@ func (q *TaskQueue) Heartbeat(ctx context.Context, request queue.HeartbeatReques
 	if err := request.Validate(); err != nil {
 		return time.Time{}, err
 	}
-	newExpiry := request.Now.Add(request.LeaseDuration)
 	var expiresAt time.Time
 	err := q.pool.QueryRow(ctx, `
+		WITH clock AS MATERIALIZED (
+			SELECT clock_timestamp() AS now
+		)
 		UPDATE tasks
-		SET lease_expires_at = $4, updated_at = $3
+		SET lease_expires_at = clock.now + ($3 * interval '1 microsecond'), updated_at = clock.now
+		FROM clock
 		WHERE id = $1
 		  AND status = 'leased'
 		  AND leased_worker = $2
-		  AND lease_token = $5
-		  AND lease_expires_at > $3
-		  AND $4 > lease_expires_at
+		  AND lease_token = $4
+		  AND lease_expires_at > clock.now
+		  AND clock.now + ($3 * interval '1 microsecond') > lease_expires_at
 		RETURNING lease_expires_at
-	`, request.Lease.TaskID, request.Lease.WorkerID, request.Now, newExpiry, int64(request.Lease.Token)).Scan(&expiresAt)
+	`, request.Lease.TaskID, request.Lease.WorkerID, request.LeaseDuration.Microseconds(), int64(request.Lease.Token)).Scan(&expiresAt)
 	if err == nil {
 		return expiresAt, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, queue.ErrStorage
 	}
-	return time.Time{}, q.classifyHeartbeat(ctx, request, newExpiry)
+	return time.Time{}, q.classifyHeartbeat(ctx, request)
 }
 
-func (q *TaskQueue) classifyHeartbeat(ctx context.Context, request queue.HeartbeatRequest, newExpiry time.Time) error {
+func (q *TaskQueue) classifyHeartbeat(ctx context.Context, request queue.HeartbeatRequest) error {
 	var status string
 	var worker *string
 	var token int64
-	var expiry *time.Time
+	var active bool
 	err := q.pool.QueryRow(ctx, `
-		SELECT status, leased_worker, lease_token, lease_expires_at
+		SELECT status, leased_worker, lease_token,
+			COALESCE(lease_expires_at > clock_timestamp(), false)
 		FROM tasks WHERE id = $1
-	`, request.Lease.TaskID).Scan(&status, &worker, &token, &expiry)
+	`, request.Lease.TaskID).Scan(&status, &worker, &token, &active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return queue.ErrLeaseLost
 	}
 	if err != nil {
 		return queue.ErrStorage
 	}
-	if status == "leased" && worker != nil && *worker == request.Lease.WorkerID && token == int64(request.Lease.Token) && expiry != nil && expiry.After(request.Now) && !newExpiry.After(*expiry) {
+	if status == "leased" && worker != nil && *worker == request.Lease.WorkerID && token == int64(request.Lease.Token) && active {
 		return queue.ErrInvalidLeaseInterval
 	}
 	return queue.ErrLeaseLost
@@ -131,25 +136,29 @@ func (q *TaskQueue) Terminal(ctx context.Context, tx pgx.Tx, request queue.Termi
 	}
 	var taskID uuid.UUID
 	err := tx.QueryRow(ctx, `
+		WITH clock AS MATERIALIZED (
+			SELECT clock_timestamp() AS now
+		)
 		UPDATE tasks
-		SET status = $4,
+		SET status = $3,
 			leased_worker = NULL,
 			lease_started_at = NULL,
 			lease_expires_at = NULL,
 			terminal_worker = $2,
 			next_attempt_at = NULL,
-			last_error_stage = $6,
-			last_error_code = $7,
-			terminal_at = $3,
-			terminal_digest = $5,
-			updated_at = $3
+			last_error_stage = $5,
+			last_error_code = $6,
+			terminal_at = clock.now,
+			terminal_digest = $4,
+			updated_at = clock.now
+		FROM clock
 		WHERE id = $1
 		  AND status = 'leased'
 		  AND leased_worker = $2
-		  AND lease_token = $8
-		  AND lease_expires_at > $3
+		  AND lease_token = $7
+		  AND lease_expires_at > clock.now
 		RETURNING id
-	`, request.Lease.TaskID, request.Lease.WorkerID, request.Now, request.Outcome.Status,
+	`, request.Lease.TaskID, request.Lease.WorkerID, request.Outcome.Status,
 		request.Outcome.Digest[:], stage, code, int64(request.Lease.Token)).Scan(&taskID)
 	if err == nil {
 		return queue.TerminalApplied, nil

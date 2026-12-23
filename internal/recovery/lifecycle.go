@@ -10,20 +10,19 @@ import (
 var ErrStorage = errors.New("recovery storage failure")
 
 type FailureRequest struct {
-	Lease         queue.Lease
-	Now           time.Time
-	Failure       *HandlerFailure
-	NextAttemptAt time.Time
+	Lease      queue.Lease
+	Failure    *HandlerFailure
+	RetryAfter time.Duration
 }
 
 func (r FailureRequest) Validate() error {
-	if r.Lease.ValidateIdentity() != nil || r.Now.IsZero() || r.Failure == nil {
+	if r.Lease.ValidateIdentity() != nil || r.Failure == nil {
 		return ErrInvalidRequest
 	}
 	if r.Failure.retryability != Retryable && r.Failure.retryability != Permanent || r.Failure.failure.Validate() != nil {
 		return ErrInvalidRequest
 	}
-	if r.Failure.retryability == Retryable && !r.NextAttemptAt.After(r.Now) {
+	if r.Failure.retryability == Retryable && r.RetryAfter <= 0 {
 		return ErrInvalidRequest
 	}
 	return nil

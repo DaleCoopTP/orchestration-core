@@ -31,7 +31,7 @@ func (s *DialogueStore) LoadDialogueContext(ctx context.Context, lease queue.Lea
 		SELECT task.id, task.kind, task.status, task.run_id, run.status,
 			task.run_item_id, item.status, run.profile_key, run.profile_version,
 			run.profile_snapshot, item.item_seed, task.leased_worker,
-			task.lease_token, task.lease_expires_at, task.attempts,
+			task.lease_token, COALESCE(task.lease_expires_at > clock_timestamp(), false), task.attempts,
 			EXISTS (SELECT 1 FROM dialogues dialogue WHERE dialogue.dialogue_task_id = task.id)
 		FROM tasks task
 		JOIN runs run ON run.id = task.run_id
@@ -41,7 +41,7 @@ func (s *DialogueStore) LoadDialogueContext(ctx context.Context, lease queue.Lea
 		&loaded.TaskID, &loaded.TaskKind, &loaded.TaskStatus, &loaded.RunID, &loaded.RunStatus,
 		&loaded.RunItemID, &loaded.ItemStatus, &loaded.ProfileKey, &loaded.ProfileVersion,
 		&loaded.ProfileSnapshot, &loaded.ItemSeed, &loaded.LeasedWorker, &token,
-		&loaded.LeaseExpiresAt, &loaded.Attempt, &loaded.DialogueExists,
+		&loaded.LeaseActive, &loaded.Attempt, &loaded.DialogueExists,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return appdialogue.Context{}, nil
@@ -160,13 +160,13 @@ func (s *DialogueStore) commitDialogueTx(ctx context.Context, tx pgx.Tx, success
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 	`, success.DialogueID, runID, itemID, success.Lease.TaskID, success.Lease.Attempt,
 		success.TranscriptVersion, success.Transcript, success.TranscriptDigest[:], success.StopReason,
-		success.CompletedPairs, success.CompletedAt); err != nil {
+		success.CompletedPairs, databaseNow); err != nil {
 		return classifyDialogueWrite(err)
 	}
 	if command, err := tx.Exec(ctx, `
 		UPDATE run_items SET status = 'dialogue_done', dialogue_completed_at = $2
 		WHERE id = $1 AND status = 'pending'
-	`, itemID, success.CompletedAt); err != nil {
+	`, itemID, databaseNow); err != nil {
 		return classifyDialogueWrite(err)
 	} else if command.RowsAffected() != 1 {
 		return appdialogue.ErrIntegrity
@@ -178,7 +178,7 @@ func (s *DialogueStore) commitDialogueTx(ctx context.Context, tx pgx.Tx, success
 			terminal_digest = $4, updated_at = $3
 		WHERE id = $1 AND status = 'leased' AND leased_worker = $2
 			AND lease_token = $5 AND lease_expires_at > clock_timestamp()
-	`, success.Lease.TaskID, success.Lease.WorkerID, success.CompletedAt, success.TranscriptDigest[:], int64(success.Lease.Token)); err != nil {
+	`, success.Lease.TaskID, success.Lease.WorkerID, databaseNow, success.TranscriptDigest[:], int64(success.Lease.Token)); err != nil {
 		return classifyDialogueWrite(err)
 	} else if command.RowsAffected() != 1 {
 		return appdialogue.ErrIntegrity
@@ -188,7 +188,7 @@ func (s *DialogueStore) commitDialogueTx(ctx context.Context, tx pgx.Tx, success
 			id, kind, run_id, run_item_id, dialogue_id, status, attempts,
 			max_attempts, lease_token, next_attempt_at, created_at, updated_at
 		) VALUES ($1,'judge',$2,$3,$4,'pending',0,$5,0,$6,$6,$6)
-	`, success.JudgeTaskID, runID, itemID, success.DialogueID, queue.DefaultMaxAttempts, success.CompletedAt); err != nil {
+	`, success.JudgeTaskID, runID, itemID, success.DialogueID, queue.DefaultMaxAttempts, databaseNow); err != nil {
 		return classifyDialogueWrite(err)
 	}
 	return nil
@@ -206,7 +206,7 @@ func validateDialogueSuccess(success appdialogue.Success) error {
 	if success.Lease.ValidateIdentity() != nil || success.Lease.Kind != queue.Dialogue || success.Lease.RunID == uuid.Nil || success.Lease.RunItemID == uuid.Nil ||
 		success.DialogueID == uuid.Nil || success.JudgeTaskID == uuid.Nil || success.DialogueID == success.JudgeTaskID ||
 		success.TranscriptVersion != appdialogue.TranscriptVersionV1 || len(success.Transcript) == 0 || len(success.Transcript) > appdialogue.MaxTranscriptBytes ||
-		success.CompletedPairs < 1 || success.CompletedPairs > int(domain.MaxDialogueTurnPairsV1) || success.CompletedAt.IsZero() {
+		success.CompletedPairs < 1 || success.CompletedPairs > int(domain.MaxDialogueTurnPairsV1) {
 		return appdialogue.ErrIntegrity
 	}
 	var transcript appdialogue.Transcript

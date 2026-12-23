@@ -32,9 +32,8 @@ func assertRunCreation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 	ids := &integrationIDs{}
 	seeds := &integrationSeeds{}
-	clock := integrationClock{value: time.Date(2026, 8, 11, 13, 0, 0, 0, time.UTC)}
 	newServiceWithStore := func(store runapp.Store) *runapp.Service {
-		return runapp.NewService(registry, store, ids, seeds, clock)
+		return runapp.NewService(registry, store, ids, seeds)
 	}
 	newService := func() *runapp.Service {
 		return newServiceWithStore(pgstore.NewRunCreator(pool))
@@ -52,7 +51,7 @@ func assertRunCreation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		if createErr != nil {
 			t.Fatalf("create graph with %d samples: %v", sampleCount, createErr)
 		}
-		assertPersistedGraph(t, ctx, pool, result.RunID, profile, sampleCount, clock.value)
+		assertPersistedGraph(t, ctx, pool, result.RunID, profile, sampleCount)
 	}
 
 	replayCommand := command("stable-replay-key", 2)
@@ -100,13 +99,13 @@ func assertRunCreation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 
 	assertConcurrentSameCommand(t, ctx, newContendedService, command("concurrent-same-key", 2), pool)
 	assertConcurrentDifferentCommands(t, ctx, newContendedService, command("concurrent-diff-key", 1), command("concurrent-diff-key", 3), pool)
-	assertCreateRollback(t, ctx, pool, registry, seeds, clock, profile)
+	assertCreateRollback(t, ctx, pool, registry, seeds, profile)
 	assertAuthenticatedAPIFlow(t, ctx, pool, registry, profile)
 }
 
 func assertAuthenticatedAPIFlow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, registry *profiles.Registry, profile domain.RunProfile) {
 	t.Helper()
-	service := runapp.NewService(registry, pgstore.NewRunCreator(pool), &integrationIDs{offset: 2_000_000}, &integrationSeeds{}, integrationClock{value: time.Date(2026, 8, 11, 14, 0, 0, 0, time.UTC)})
+	service := runapp.NewService(registry, pgstore.NewRunCreator(pool), &integrationIDs{offset: 2_000_000}, &integrationSeeds{})
 	handler := httpapi.New("0123456789abcdef0123456789abcdef", service, pgstore.NewRunReader(pool), httpapi.UUIDRequestIDs{})
 	createRequest := httptest.NewRequest(http.MethodPost, "/v1/runs", strings.NewReader(`{"profile":{"key":"synthetic-echo","version":"1"},"sample_count":1}`)).WithContext(ctx)
 	createRequest.Header.Set("X-API-Key", "0123456789abcdef0123456789abcdef")
@@ -139,7 +138,6 @@ func assertPersistedGraph(
 	runID uuid.UUID,
 	profile domain.RunProfile,
 	sampleCount int,
-	nextAttemptAt time.Time,
 ) {
 	t.Helper()
 	var status string
@@ -229,10 +227,10 @@ func assertPersistedGraph(
 			count(*) FILTER (WHERE kind = 'judge'),
 			count(*) FILTER (
 				WHERE status <> 'pending' OR attempts <> 0 OR max_attempts <> 3 OR lease_token <> 0
-				   OR next_attempt_at <> $2 OR dialogue_id IS NOT NULL
+				   OR next_attempt_at <> created_at OR dialogue_id IS NOT NULL
 			)
 		FROM tasks WHERE run_id = $1
-	`, runID, nextAttemptAt).Scan(&dialogueTasks, &judgeTasks, &invalidInitialTasks); err != nil {
+	`, runID).Scan(&dialogueTasks, &judgeTasks, &invalidInitialTasks); err != nil {
 		t.Fatalf("read initial tasks: %v", err)
 	}
 	if dialogueTasks != sampleCount || judgeTasks != 0 || invalidInitialTasks != 0 {
@@ -378,7 +376,6 @@ func assertCreateRollback(
 	pool *pgxpool.Pool,
 	registry *profiles.Registry,
 	seeds runapp.SeedSource,
-	clock runapp.Clock,
 	profile domain.RunProfile,
 ) {
 	t.Helper()
@@ -389,13 +386,13 @@ func assertCreateRollback(
 		uuid.MustParse("018f0000-0000-7000-8000-000000900004"), duplicate,
 	}}
 	command := runapp.CreateCommand{IdempotencyKey: "rollback-create-key", Profile: profile.Identity(), SampleCount: 2}
-	service := runapp.NewService(registry, pgstore.NewRunCreator(pool), badIDs, seeds, clock)
+	service := runapp.NewService(registry, pgstore.NewRunCreator(pool), badIDs, seeds)
 	if _, err := service.Create(ctx, command); err == nil {
 		t.Fatal("forced mid-graph create unexpectedly succeeded")
 	}
 	assertSingleGraphForKey(t, ctx, pool, command.IdempotencyKey, 0, 0, 0)
 
-	retry := runapp.NewService(registry, pgstore.NewRunCreator(pool), &integrationIDs{offset: 950000}, seeds, clock)
+	retry := runapp.NewService(registry, pgstore.NewRunCreator(pool), &integrationIDs{offset: 950000}, seeds)
 	result, err := retry.Create(ctx, command)
 	if err != nil {
 		t.Fatalf("retry after rollback: %v", err)
@@ -446,12 +443,6 @@ func (s *integrationSeeds) NewSeed() (domain.SeedRoot, error) {
 	}
 	return seed, nil
 }
-
-type integrationClock struct {
-	value time.Time
-}
-
-func (c integrationClock) Now() time.Time { return c.value }
 
 type sequenceIDs struct {
 	values []uuid.UUID

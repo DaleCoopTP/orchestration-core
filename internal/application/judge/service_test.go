@@ -23,7 +23,7 @@ func TestAuthoritativeMismatchStopsBeforeAdapter(t *testing.T) {
 	loaded.DialogueCompletedPairs--
 	adapter := &judgeSpy{}
 	committer := &judgeCommitSpy{}
-	service := NewService(judgeLoader{loaded}, committer, adapter, judgeIDs{uuid.New()}, judgeClock{judgeNow})
+	service := NewService(judgeLoader{loaded}, committer, adapter, judgeIDs{uuid.New()})
 	failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
 	if !ok || failure.Retryability() != recovery.Permanent || len(adapter.requests) != 0 || len(committer.calls) != 0 {
 		t.Fatalf("mismatch outcome = %v, calls=%d/%d", failure, len(adapter.requests), len(committer.calls))
@@ -34,7 +34,7 @@ func TestJudgeRequestSeparatesTrustedConfigurationAndFlattensTranscript(t *testi
 	lease, loaded := validJudgeContext(t)
 	adapter := &judgeSpy{response: validResponse(lease, "pass", 100)}
 	committer := &judgeCommitSpy{}
-	service := NewService(judgeLoader{loaded}, committer, adapter, judgeIDs{uuid.New()}, judgeClock{judgeNow})
+	service := NewService(judgeLoader{loaded}, committer, adapter, judgeIDs{uuid.New()})
 	if err := service.Handle(context.Background(), lease); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestStrictBinaryScoringAndDomainFailSuccess(t *testing.T) {
 		lease, loaded := validJudgeContext(t)
 		committer := &judgeCommitSpy{}
 		adapter := &judgeSpy{response: validResponse(lease, test.verdict, test.wireScore)}
-		service := NewService(judgeLoader{loaded}, committer, adapter, judgeIDs{uuid.New()}, judgeClock{judgeNow})
+		service := NewService(judgeLoader{loaded}, committer, adapter, judgeIDs{uuid.New()})
 		if err := service.Handle(context.Background(), lease); err != nil {
 			t.Fatalf("%s: %v", test.verdict, err)
 		}
@@ -87,7 +87,7 @@ func TestMalformedVerdictScoreAndIdentityArePermanent(t *testing.T) {
 		response := validResponse(lease, "pass", 100)
 		mutate(&response)
 		committer := &judgeCommitSpy{}
-		service := NewService(judgeLoader{loaded}, committer, &judgeSpy{response: response}, judgeIDs{uuid.New()}, judgeClock{judgeNow})
+		service := NewService(judgeLoader{loaded}, committer, &judgeSpy{response: response}, judgeIDs{uuid.New()})
 		failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
 		if !ok || failure.Retryability() != recovery.Permanent || len(committer.calls) != 0 {
 			t.Fatalf("malformed response outcome = %v, commits=%d", failure, len(committer.calls))
@@ -107,7 +107,7 @@ func TestJudgeTransportClassification(t *testing.T) {
 		{inference.ErrInvalidRemote, recovery.Permanent},
 	} {
 		lease, loaded := validJudgeContext(t)
-		service := NewService(judgeLoader{loaded}, &judgeCommitSpy{}, &judgeSpy{err: test.err}, judgeIDs{uuid.New()}, judgeClock{judgeNow})
+		service := NewService(judgeLoader{loaded}, &judgeCommitSpy{}, &judgeSpy{err: test.err}, judgeIDs{uuid.New()})
 		failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
 		if !ok || failure.Retryability() != test.want {
 			t.Fatalf("error %v classified as %v", test.err, failure)
@@ -121,7 +121,7 @@ func TestResponseDigestIsDeterministic(t *testing.T) {
 	commits := make([]Success, 2)
 	for index := range commits {
 		committer := &judgeCommitSpy{}
-		service := NewService(judgeLoader{loaded}, committer, &judgeSpy{response: response}, judgeIDs{uuid.New()}, judgeClock{judgeNow})
+		service := NewService(judgeLoader{loaded}, committer, &judgeSpy{response: response}, judgeIDs{uuid.New()})
 		if err := service.Handle(context.Background(), lease); err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func validJudgeContext(t *testing.T) (queue.Lease, Context) {
 		TaskID: lease.TaskID, TaskKind: queue.Judge, TaskStatus: domain.TaskLeased,
 		RunID: lease.RunID, RunStatus: domain.RunRunning, RunItemID: lease.RunItemID, ItemStatus: domain.ItemDialogueDone,
 		DialogueID: dialogueID, LeasedWorker: lease.WorkerID, LeaseToken: lease.Token,
-		LeaseExpiresAt: lease.ExpiresAt, Attempt: lease.Attempt,
+		LeaseActive: true, Attempt: lease.Attempt,
 		ProfileKey: string(identity.Key), ProfileVersion: string(identity.Version), ProfileSnapshot: snapshot,
 		DialogueRunID: lease.RunID, DialogueRunItemID: lease.RunItemID,
 		TranscriptVersion: appdialogue.TranscriptVersionV1, Transcript: encoded, TranscriptDigest: digest,
@@ -213,10 +213,6 @@ func (s judgeIDs) NewID() (uuid.UUID, error) {
 	}
 	return s.id, nil
 }
-
-type judgeClock struct{ value time.Time }
-
-func (c judgeClock) Now() time.Time { return c.value }
 
 func equalStrings(left, right []string) bool {
 	if len(left) != len(right) {

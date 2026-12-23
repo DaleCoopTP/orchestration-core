@@ -72,8 +72,12 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 	if err != nil {
 		return "", recovery.ErrStorage
 	}
+	var databaseNow time.Time
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
+		return "", recovery.ErrStorage
+	}
 	if status != string(domain.TaskLeased) || worker == nil || *worker != request.Lease.WorkerID ||
-		token != int64(request.Lease.Token) || expiresAt == nil || !expiresAt.After(request.Now) {
+		token != int64(request.Lease.Token) || expiresAt == nil || !expiresAt.After(databaseNow) {
 		return "", queue.ErrLeaseLost
 	}
 
@@ -85,7 +89,7 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 				lease_expires_at = NULL, next_attempt_at = $4,
 				last_error_stage = $5, last_error_code = $6, updated_at = $3
 			WHERE id = $1 AND status = 'leased' AND leased_worker = $2 AND lease_token = $7
-		`, request.Lease.TaskID, request.Lease.WorkerID, request.Now, request.NextAttemptAt,
+		`, request.Lease.TaskID, request.Lease.WorkerID, databaseNow, databaseNow.Add(request.RetryAfter),
 			safe.Stage(), safe.Code(), int64(request.Lease.Token))
 		if err != nil || command.RowsAffected() != 1 {
 			return "", recovery.ErrStorage
@@ -110,12 +114,12 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 			last_error_stage = $5, last_error_code = $6,
 			terminal_at = $3, terminal_digest = $7, updated_at = $3
 		WHERE id = $1 AND status = 'leased' AND leased_worker = $2 AND lease_token = $8
-	`, request.Lease.TaskID, request.Lease.WorkerID, request.Now, terminalStatus,
+	`, request.Lease.TaskID, request.Lease.WorkerID, databaseNow, terminalStatus,
 		safe.Stage(), safe.Code(), digest[:], int64(request.Lease.Token))
 	if err != nil || command.RowsAffected() != 1 {
 		return "", recovery.ErrStorage
 	}
-	if err := failItem(ctx, tx, itemID, request.Now, safe); err != nil {
+	if err := failItem(ctx, tx, itemID, databaseNow, safe); err != nil {
 		return "", err
 	}
 	return resolution, nil

@@ -10,12 +10,11 @@ import (
 )
 
 func TestRequestsRejectInvalidLeaseInputs(t *testing.T) {
-	now := time.Date(2026, 8, 11, 12, 0, 0, 0, time.UTC)
-	if err := (ClaimRequest{Kind: "other", WorkerID: "worker", Now: now, LeaseDuration: time.Minute}).Validate(); !errors.Is(err, ErrInvalidRequest) {
+	if err := (ClaimRequest{Kind: "other", WorkerID: "worker", LeaseDuration: time.Minute}).Validate(); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("invalid kind error = %v", err)
 	}
 	lease := Lease{TaskID: uuid.New(), WorkerID: "worker", Token: 1}
-	if err := (HeartbeatRequest{Lease: lease, Now: now, LeaseDuration: 0}).Validate(); !errors.Is(err, ErrInvalidRequest) {
+	if err := (HeartbeatRequest{Lease: lease, LeaseDuration: 0}).Validate(); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("invalid heartbeat error = %v", err)
 	}
 }

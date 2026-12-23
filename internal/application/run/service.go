@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 	"github.com/DaleCoopTP/orchestration-core/internal/profiles"
@@ -25,35 +24,29 @@ type SeedSource interface {
 	NewSeed() (domain.SeedRoot, error)
 }
 
-type Clock interface {
-	Now() time.Time
-}
-
 type Store interface {
 	Lookup(context.Context, string, [32]byte) (CreateResult, bool, error)
 	CreateGraph(context.Context, Graph) (CreateResult, error)
 }
 
 type Graph struct {
-	RunID            uuid.UUID
-	IdempotencyKey   string
-	RequestHash      [32]byte
-	ProfileIdentity  domain.ProfileIdentity
-	ProfileSnapshot  []byte
-	SeedRoot         domain.SeedRoot
-	ManifestHash     domain.Digest
-	NextFinalization time.Time
-	Items            []GraphItem
+	RunID           uuid.UUID
+	IdempotencyKey  string
+	RequestHash     [32]byte
+	ProfileIdentity domain.ProfileIdentity
+	ProfileSnapshot []byte
+	SeedRoot        domain.SeedRoot
+	ManifestHash    domain.Digest
+	Items           []GraphItem
 }
 
 type GraphItem struct {
-	ItemID        uuid.UUID
-	TaskID        uuid.UUID
-	Ordinal       uint64
-	SampleIndex   uint64
-	Seed          domain.ItemSeed
-	MaxAttempts   int
-	NextAttemptAt time.Time
+	ItemID      uuid.UUID
+	TaskID      uuid.UUID
+	Ordinal     uint64
+	SampleIndex uint64
+	Seed        domain.ItemSeed
+	MaxAttempts int
 }
 
 type CreateResult struct {
@@ -66,11 +59,10 @@ type Service struct {
 	store    Store
 	ids      IDSource
 	seeds    SeedSource
-	clock    Clock
 }
 
-func NewService(profileResolver ProfileResolver, store Store, ids IDSource, seeds SeedSource, clock Clock) *Service {
-	return &Service{profiles: profileResolver, store: store, ids: ids, seeds: seeds, clock: clock}
+func NewService(profileResolver ProfileResolver, store Store, ids IDSource, seeds SeedSource) *Service {
+	return &Service{profiles: profileResolver, store: store, ids: ids, seeds: seeds}
 }
 
 func (s *Service) Create(ctx context.Context, command CreateCommand) (CreateResult, error) {
@@ -130,7 +122,6 @@ func (s *Service) Create(ctx context.Context, command CreateCommand) (CreateResu
 		return CreateResult{}, fmt.Errorf("digest manifest: %w", err)
 	}
 
-	now := s.clock.Now()
 	runID, err := s.ids.NewID()
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("generate run ID: %w", err)
@@ -147,13 +138,13 @@ func (s *Service) Create(ctx context.Context, command CreateCommand) (CreateResu
 		}
 		items[index] = GraphItem{
 			ItemID: itemID, TaskID: taskID, Ordinal: uint64(index), SampleIndex: entry.SampleIndex,
-			Seed: entry.Seed, MaxAttempts: queue.DefaultMaxAttempts, NextAttemptAt: now,
+			Seed: entry.Seed, MaxAttempts: queue.DefaultMaxAttempts,
 		}
 	}
 	result, err := s.store.CreateGraph(ctx, Graph{
 		RunID: runID, IdempotencyKey: command.IdempotencyKey, RequestHash: fingerprint,
 		ProfileIdentity: command.Profile, ProfileSnapshot: snapshot, SeedRoot: seedRoot,
-		ManifestHash: manifestHash, NextFinalization: now, Items: items,
+		ManifestHash: manifestHash, Items: items,
 	})
 	if errors.Is(err, ErrIdempotencyConflict) {
 		return CreateResult{}, typedError(ErrorIdempotencyConflict)
@@ -172,7 +163,3 @@ func (RandomSeedSource) NewSeed() (domain.SeedRoot, error) {
 	_, err := rand.Read(root[:])
 	return root, err
 }
-
-type SystemClock struct{}
-
-func (SystemClock) Now() time.Time { return time.Now() }

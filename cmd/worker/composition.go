@@ -62,7 +62,7 @@ func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy rec
 	store := pgstore.NewDialogueStore(pool)
 	handler := appdialogue.NewService(
 		store, store, appdialogue.StaticSimulatorResolver{Mode: processConfig.Simulator.Mode, Simulator: simulator},
-		client, appdialogue.UUIDv7Source{}, appdialogue.SystemClock{},
+		client, appdialogue.UUIDv7Source{},
 	)
 	return newRunner(queue.Dialogue, processConfig, policy, queueStore, recoveryStore, handler, metrics)
 }
@@ -73,7 +73,7 @@ func composeJudge(processConfig config.Worker, pool *pgxpool.Pool, policy recove
 		return nil, err
 	}
 	store := pgstore.NewJudgeStore(pool)
-	handler := appjudge.NewService(store, store, adapter, appjudge.UUIDv7Source{}, appjudge.SystemClock{})
+	handler := appjudge.NewService(store, store, adapter, appjudge.UUIDv7Source{})
 	return newRunner(queue.Judge, processConfig, policy, queueStore, recoveryStore, handler, metrics)
 }
 
