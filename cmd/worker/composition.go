@@ -27,6 +27,7 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 		policy = e2eRecoveryPolicy()
 		finalizationPolicy = e2eFinalizationPolicy()
 	}
+	policy.PoolSize = processConfig.Concurrency
 	queueStore := pgstore.NewTaskQueue(pool)
 	recoveryStore, err := pgstore.NewTaskRecovery(pool, policy, recovery.UniformJitter{})
 	if err != nil {
@@ -60,11 +61,11 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 }
 
 func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
-	simulator, err := loadAdapters(processConfig.Simulator)
+	simulator, err := loadAdapters(processConfig.Simulator, processConfig.InferenceTimeout)
 	if err != nil {
 		return nil, err
 	}
-	client, err := loadAdapters(processConfig.Client)
+	client, err := loadAdapters(processConfig.Client, processConfig.InferenceTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +78,7 @@ func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy rec
 }
 
 func composeJudge(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
-	adapter, err := loadAdapters(processConfig.Judge)
+	adapter, err := loadAdapters(processConfig.Judge, processConfig.InferenceTimeout)
 	if err != nil {
 		return nil, err
 	}

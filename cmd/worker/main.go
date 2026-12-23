@@ -27,7 +27,7 @@ func run(ctx context.Context, args []string, lookup func(string) string) error {
 	if err != nil {
 		return err
 	}
-	pool, err := openReadyDatabase(ctx, processConfig.DatabaseURL)
+	pool, err := openReadyDatabase(ctx, processConfig.DatabaseURL, processConfig.DatabaseMaxConns)
 	if err != nil {
 		return err
 	}
