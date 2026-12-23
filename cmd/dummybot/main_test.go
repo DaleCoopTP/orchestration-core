@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
 )
@@ -90,7 +92,7 @@ func TestSyntheticScenariosAreOptInAndIdentityKeyed(t *testing.T) {
 	if got := request(handler(), "/v1/test/client?scenario=pass", validRequest); got.Code != http.StatusNotFound {
 		t.Fatalf("default test endpoint status = %d", got.Code)
 	}
-	h := newHandler(true)
+	h := newHandler(options{syntheticTestMode: true})
 	first := request(h, "/v1/test/client?scenario=retry_once", validRequest)
 	if first.Code != http.StatusServiceUnavailable {
 		t.Fatalf("first retry status = %d", first.Code)
@@ -104,7 +106,7 @@ func TestSyntheticScenariosAreOptInAndIdentityKeyed(t *testing.T) {
 
 func TestSyntheticJudgeFailAndInvalidPreserveIdentity(t *testing.T) {
 	const judgeRequest = `{"protocol":"inference/v1","identity":{"run_id":"run","item_id":"item","dialogue_id":"dialogue","turn":0},"criterion":"criterion","response_protocol":"protocol","scoring_protocol":"scoring","transcript":[]}`
-	h := newHandler(true)
+	h := newHandler(options{syntheticTestMode: true})
 	for _, test := range []struct {
 		scenario string
 		want     string
@@ -129,5 +131,25 @@ func TestRunReturnsInjectedServeFailure(t *testing.T) {
 	case <-called:
 	default:
 		t.Fatal("listen was not called")
+	}
+}
+
+func TestLatencyDelaysRepliesAndStopsWithTheRequest(t *testing.T) {
+	h := newHandler(options{latencyMin: 30 * time.Millisecond, latencyMax: 40 * time.Millisecond})
+	request := httptest.NewRequest(http.MethodPost, "/v1/reply", strings.NewReader(validRequest))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	startedAt := time.Now()
+	h.ServeHTTP(recorder, request)
+	if elapsed := time.Since(startedAt); recorder.Code != http.StatusOK || elapsed < 30*time.Millisecond {
+		t.Fatalf("status %d after %v", recorder.Code, elapsed)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if (options{latencyMin: time.Hour, latencyMax: time.Hour}).pause(ctx) {
+		t.Fatal("pause outlived a cancelled request")
+	}
+	if (options{latencyMin: 2, latencyMax: 1}).valid() {
+		t.Fatal("inverted latency range was accepted")
 	}
 }

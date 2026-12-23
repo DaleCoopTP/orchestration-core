@@ -56,6 +56,8 @@ type Observer interface {
 	ObserveClaim(string, string)
 	ObserveHandler(string, string)
 	ObserveHeartbeat(string, string)
+	ObserveQueueWait(string, time.Duration)
+	ObserveHandlerDuration(string, time.Duration)
 }
 
 // FailureReporter records infrastructure failures that the runner survives.
@@ -177,6 +179,9 @@ func (r *Runner) Run(ctx context.Context) error {
 				return
 			}
 			r.observeClaim("claimed")
+			if r.observer != nil {
+				r.observer.ObserveQueueWait(string(r.kind), lease.Waited)
+			}
 			active++
 			r.observeActive(active)
 			go func() { completed <- r.runLease(handlerCtx, lease, claimedAt) }()
@@ -234,7 +239,14 @@ func (r *Runner) runLease(ctx context.Context, lease queue.Lease, claimedAt time
 	handlerCtx, cancelHandler := context.WithCancel(ctx)
 	defer cancelHandler()
 	handlerDone := make(chan error, 1)
-	go func() { handlerDone <- r.handler.Handle(handlerCtx, lease) }()
+	go func() {
+		startedAt := r.clock.Now()
+		handlerErr := r.handler.Handle(handlerCtx, lease)
+		if r.observer != nil {
+			r.observer.ObserveHandlerDuration(string(r.kind), r.clock.Now().Sub(startedAt))
+		}
+		handlerDone <- handlerErr
+	}()
 	renewedAt := claimedAt
 
 	for {

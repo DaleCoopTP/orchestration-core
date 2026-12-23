@@ -9,6 +9,7 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,15 +24,42 @@ import (
 const bodyLimit int64 = 64 << 10
 
 func handler() http.Handler {
-	return newHandler(false)
+	return newHandler(options{})
 }
 
-func newHandler(syntheticTestMode bool) http.Handler {
+type options struct {
+	syntheticTestMode      bool
+	latencyMin, latencyMax time.Duration
+}
+
+func (o options) valid() bool { return o.latencyMin >= 0 && o.latencyMax >= o.latencyMin }
+
+// pause imitates model latency, drawn evenly from the configured range.
+func (o options) pause(ctx context.Context) bool {
+	delay := o.latencyMin
+	if spread := o.latencyMax - o.latencyMin; spread > 0 {
+		delay += rand.N(spread)
+	}
+	if delay == 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func newHandler(o options) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/v1/reply", synthetic(deterministic.Adapters{}.Reply))
-	mux.HandleFunc("/v1/simulate", synthetic(deterministic.Adapters{}.Simulate))
-	if syntheticTestMode {
+	mux.HandleFunc("/v1/reply", synthetic(o, deterministic.Adapters{}.Reply))
+	mux.HandleFunc("/v1/simulate", synthetic(o, deterministic.Adapters{}.Simulate))
+	mux.HandleFunc("/v1/judge", synthetic(o, deterministic.Adapters{}.Judge))
+	if o.syntheticTestMode {
 		provider := &syntheticProvider{attempts: make(map[string]int)}
 		mux.HandleFunc("/v1/test/client", provider.client)
 		mux.HandleFunc("/v1/test/judge", provider.judge)
@@ -39,7 +67,7 @@ func newHandler(syntheticTestMode bool) http.Handler {
 	return mux
 }
 
-func synthetic[Request, Response any](respond func(context.Context, Request) (Response, error)) http.HandlerFunc {
+func synthetic[Request, Response any](o options, respond func(context.Context, Request) (Response, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var request Request
 		if !decodeSynthetic(w, r, &request) {
@@ -48,6 +76,9 @@ func synthetic[Request, Response any](respond func(context.Context, Request) (Re
 		response, err := respond(r.Context(), request)
 		if err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if !o.pause(r.Context()) {
 			return
 		}
 		writeSynthetic(w, response)
@@ -179,12 +210,15 @@ func main() {
 	addr := flag.String("listen", ":8081", "listen address")
 	shutdown := flag.Duration("shutdown-timeout", 5*time.Second, "shutdown timeout")
 	syntheticTestMode := flag.Bool("synthetic-test-mode", false, "enable local synthetic test scenarios")
+	latencyMin := flag.Duration("latency-min", 0, "shortest simulated model latency")
+	latencyMax := flag.Duration("latency-max", 0, "longest simulated model latency")
 	flag.Parse()
-	if *shutdown <= 0 {
+	handlerOptions := options{syntheticTestMode: *syntheticTestMode, latencyMin: *latencyMin, latencyMax: *latencyMax}
+	if *shutdown <= 0 || !handlerOptions.valid() {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "dummybot", "outcome", "failed", "safe_code", "configuration_error")
 		os.Exit(1)
 	}
-	server := &http.Server{Addr: *addr, Handler: newHandler(*syntheticTestMode), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: *addr, Handler: newHandler(handlerOptions), ReadHeaderTimeout: 5 * time.Second}
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(done)

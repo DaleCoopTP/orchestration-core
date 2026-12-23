@@ -61,6 +61,8 @@ type Lease struct {
 	Attempt    int
 	StartedAt  time.Time
 	ExpiresAt  time.Time
+	// Waited is how long the task was due before this claim.
+	Waited time.Duration
 }
 
 func (l Lease) ValidateIdentity() error {

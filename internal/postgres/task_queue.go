@@ -25,12 +25,12 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 	}
 	var lease queue.Lease
 	var dialogueID *uuid.UUID
-	var token int64
+	var token, waitedMicroseconds int64
 	err := q.pool.QueryRow(ctx, `
 		WITH clock AS MATERIALIZED (
 			SELECT clock_timestamp() AS now
 		), candidate AS (
-			SELECT id
+			SELECT id, next_attempt_at AS due_at
 			FROM tasks
 			WHERE kind = $1
 			  AND status = 'pending'
@@ -53,10 +53,11 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 		WHERE task.id = candidate.id
 		RETURNING task.id, task.run_id, task.run_item_id, task.dialogue_id,
 			task.kind, task.attempts, task.lease_token, task.lease_started_at,
-			task.lease_expires_at
+			task.lease_expires_at,
+			(extract(epoch FROM clock.now - candidate.due_at) * 1000000)::bigint
 	`, request.Kind, request.WorkerID, request.LeaseDuration.Microseconds()).Scan(
 		&lease.TaskID, &lease.RunID, &lease.RunItemID, &dialogueID, &lease.Kind,
-		&lease.Attempt, &token, &lease.StartedAt, &lease.ExpiresAt,
+		&lease.Attempt, &token, &lease.StartedAt, &lease.ExpiresAt, &waitedMicroseconds,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return queue.Lease{}, false, nil
@@ -67,6 +68,7 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 	lease.DialogueID = dialogueID
 	lease.WorkerID = request.WorkerID
 	lease.Token = uint64(token)
+	lease.Waited = time.Duration(waitedMicroseconds) * time.Microsecond
 	return lease, true, nil
 }
 

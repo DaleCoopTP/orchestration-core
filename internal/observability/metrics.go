@@ -3,6 +3,7 @@ package observability
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -10,6 +11,9 @@ import (
 var ErrInvalidMetrics = errors.New("invalid observability metrics")
 
 const metricNamespace = "orchestration_core"
+
+// durationBuckets spans instant local handlers up to multi-minute backlogs.
+var durationBuckets = []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600}
 
 type Metrics struct {
 	requests         *prometheus.CounterVec
@@ -19,6 +23,8 @@ type Metrics struct {
 	claims           *prometheus.CounterVec
 	handlers         *prometheus.CounterVec
 	heartbeats       *prometheus.CounterVec
+	queueWait        *prometheus.HistogramVec
+	handlerDuration  *prometheus.HistogramVec
 	recoveryRuns     *prometheus.CounterVec
 	recoveryTasks    *prometheus.CounterVec
 	finalizationRuns *prometheus.CounterVec
@@ -40,13 +46,15 @@ func NewMetrics(registry prometheus.Registerer, process string) (*Metrics, error
 	m.claims = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "worker_claims_total", Help: "Worker task claims."}, []string{"role", "task_kind", "outcome"})
 	m.handlers = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "worker_handler_total", Help: "Worker handler outcomes."}, []string{"role", "task_kind", "outcome"})
 	m.heartbeats = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "worker_heartbeat_total", Help: "Worker heartbeat outcomes."}, []string{"role", "task_kind", "outcome"})
+	m.queueWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: metricNamespace, Name: "worker_queue_wait_seconds", Help: "Time from a task becoming due to its claim.", Buckets: durationBuckets}, []string{"role", "task_kind"})
+	m.handlerDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: metricNamespace, Name: "worker_handler_duration_seconds", Help: "Task handler duration, successful or not.", Buckets: durationBuckets}, []string{"role", "task_kind"})
 	m.recoveryRuns = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "recovery_runs_total", Help: "Recovery run outcomes."}, []string{"outcome"})
 	m.recoveryTasks = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "recovery_tasks_total", Help: "Recovered tasks."}, []string{"task_kind", "outcome"})
 	m.finalizationRuns = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "finalization_runs_total", Help: "Finalization outcomes."}, []string{"outcome"})
 	m.queueTasks = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: metricNamespace, Name: "queue_tasks", Help: "Tasks by kind and status."}, []string{"task_kind", "status"})
 	m.runs = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: metricNamespace, Name: "runs", Help: "Runs by status."}, []string{"status"})
 	m.samplerSamples = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: metricNamespace, Name: "sampler_samples_total", Help: "Queue sampler outcomes."}, []string{"outcome"})
-	for _, collector := range []prometheus.Collector{m.requests, m.requestDuration, m.ready, m.activeHandlers, m.claims, m.handlers, m.heartbeats, m.recoveryRuns, m.recoveryTasks, m.finalizationRuns, m.queueTasks, m.runs, m.samplerSamples} {
+	for _, collector := range []prometheus.Collector{m.requests, m.requestDuration, m.ready, m.activeHandlers, m.claims, m.handlers, m.heartbeats, m.queueWait, m.handlerDuration, m.recoveryRuns, m.recoveryTasks, m.finalizationRuns, m.queueTasks, m.runs, m.samplerSamples} {
 		if err := registry.Register(collector); err != nil {
 			return nil, fmt.Errorf("register metrics: %w", err)
 		}
@@ -115,6 +123,18 @@ func (m *Metrics) ObserveHandler(kind, outcome string) {
 func (m *Metrics) ObserveHeartbeat(kind, outcome string) {
 	if m != nil && validRole(m.process) && validKind(kind) && validOutcome(outcome) {
 		m.heartbeats.WithLabelValues(m.process, kind, outcome).Inc()
+	}
+}
+
+func (m *Metrics) ObserveQueueWait(kind string, wait time.Duration) {
+	if m != nil && validRole(m.process) && validKind(kind) && wait >= 0 {
+		m.queueWait.WithLabelValues(m.process, kind).Observe(wait.Seconds())
+	}
+}
+
+func (m *Metrics) ObserveHandlerDuration(kind string, duration time.Duration) {
+	if m != nil && validRole(m.process) && validKind(kind) && duration >= 0 {
+		m.handlerDuration.WithLabelValues(m.process, kind).Observe(duration.Seconds())
 	}
 }
 
