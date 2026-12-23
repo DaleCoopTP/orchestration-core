@@ -78,9 +78,12 @@ func TestPostgreSQL16Schema(t *testing.T) {
 	assertJudgeProcessing(t, ctx, pool)
 	assertFinalization(t, ctx, pool)
 	assertObservabilitySampler(t, ctx, pool)
+	assertSharedRateLimit(t, ctx, pool)
 
-	if err := pgstore.Down(ctx, databaseURL); err != nil {
-		t.Fatalf("migrate down: %v", err)
+	for range pgstore.ExpectedSchemaVersion {
+		if err := pgstore.Down(ctx, databaseURL); err != nil {
+			t.Fatalf("migrate down: %v", err)
+		}
 	}
 	assertVersionAndReadiness(t, ctx, pool, 0, false)
 	assertApplicationTablesAbsent(t, ctx, pool)
@@ -729,7 +732,7 @@ func assertTableSet(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate application tables: %v", err)
 	}
-	want := []string{"dialogues", "evaluations", "run_items", "run_results", "runs", "tasks"}
+	want := []string{"dialogues", "evaluations", "rate_limits", "run_items", "run_results", "runs", "tasks"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("application tables = %v, want %v", got, want)
 	}
@@ -742,7 +745,7 @@ func assertApplicationTablesAbsent(t *testing.T, ctx context.Context, pool *pgxp
 		SELECT count(*)
 		FROM pg_catalog.pg_tables
 		WHERE schemaname = 'public'
-		  AND tablename IN ('runs', 'run_items', 'tasks', 'dialogues', 'evaluations', 'run_results')
+		  AND tablename IN ('runs', 'run_items', 'tasks', 'dialogues', 'evaluations', 'run_results', 'rate_limits')
 	`).Scan(&count); err != nil {
 		t.Fatalf("count application tables: %v", err)
 	}

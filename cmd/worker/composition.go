@@ -61,11 +61,12 @@ func compose(processConfig config.Worker, pool *pgxpool.Pool, metrics *observabi
 }
 
 func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
-	simulator, err := loadAdapters(processConfig.Simulator, processConfig.InferenceTimeout)
+	loader := adapterLoader{config: processConfig, limits: pgstore.NewRateLimitStore(pool), metrics: metrics}
+	simulator, err := loader.load("simulator", processConfig.Simulator)
 	if err != nil {
 		return nil, err
 	}
-	client, err := loadAdapters(processConfig.Client, processConfig.InferenceTimeout)
+	client, err := loader.load("client", processConfig.Client)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,8 @@ func composeDialogue(processConfig config.Worker, pool *pgxpool.Pool, policy rec
 }
 
 func composeJudge(processConfig config.Worker, pool *pgxpool.Pool, policy recovery.Policy, finalizer *appfinal.Service, queueStore *pgstore.TaskQueue, recoveryStore *pgstore.TaskRecovery, metrics *observability.Metrics, logger observability.Logger) (worker.Supervisor, error) {
-	adapter, err := loadAdapters(processConfig.Judge, processConfig.InferenceTimeout)
+	loader := adapterLoader{config: processConfig, limits: pgstore.NewRateLimitStore(pool), metrics: metrics}
+	adapter, err := loader.load("judge", processConfig.Judge)
 	if err != nil {
 		return nil, err
 	}

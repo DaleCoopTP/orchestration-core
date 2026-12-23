@@ -207,6 +207,10 @@ func flatten(transcript appdialogue.Transcript) []string {
 }
 
 func classifyInference(err error) error {
+	var unavailable *inference.UnavailableError
+	if errors.As(err, &unavailable) {
+		return handlerFailure(recovery.Retryable, "inference_unavailable").WithRetryAfter(unavailable.RetryAfter)
+	}
 	if errors.Is(err, inference.ErrTimeout) || errors.Is(err, inference.ErrRemoteFailure) || errors.Is(err, context.DeadlineExceeded) {
 		return retryable("inference_unavailable")
 	}
@@ -219,15 +223,13 @@ func classifyInference(err error) error {
 	return permanent("invalid_response")
 }
 
-func permanent(code domain.FailureCode) error {
-	safe, _ := domain.NewSafeFailure(domain.FailureStageJudge, code)
-	failure, _ := recovery.NewHandlerFailure(recovery.Permanent, safe)
-	return failure
-}
+func permanent(code domain.FailureCode) error { return handlerFailure(recovery.Permanent, code) }
 
-func retryable(code domain.FailureCode) error {
+func retryable(code domain.FailureCode) error { return handlerFailure(recovery.Retryable, code) }
+
+func handlerFailure(kind recovery.Retryability, code domain.FailureCode) *recovery.HandlerFailure {
 	safe, _ := domain.NewSafeFailure(domain.FailureStageJudge, code)
-	failure, _ := recovery.NewHandlerFailure(recovery.Retryable, safe)
+	failure, _ := recovery.NewHandlerFailure(kind, safe)
 	return failure
 }
 

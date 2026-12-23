@@ -3,6 +3,7 @@ package recovery
 import (
 	"crypto/sha256"
 	"errors"
+	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 )
@@ -21,6 +22,7 @@ const (
 type HandlerFailure struct {
 	retryability Retryability
 	failure      domain.SafeFailure
+	retryAfter   time.Duration
 }
 
 func NewHandlerFailure(retryability Retryability, failure domain.SafeFailure) (*HandlerFailure, error) {
@@ -49,6 +51,20 @@ func (f *HandlerFailure) SafeFailure() domain.SafeFailure {
 		return domain.SafeFailure{}
 	}
 	return f.failure
+}
+
+// WithRetryAfter sets the earliest useful retry, as reported by the dependency.
+func (f *HandlerFailure) WithRetryAfter(delay time.Duration) *HandlerFailure {
+	delayed := *f
+	delayed.retryAfter = max(delay, 0)
+	return &delayed
+}
+
+func (f *HandlerFailure) RetryAfter() time.Duration {
+	if f == nil {
+		return 0
+	}
+	return f.retryAfter
 }
 
 func AsHandlerFailure(err error) (*HandlerFailure, bool) {

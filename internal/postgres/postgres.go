@@ -17,7 +17,7 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-const ExpectedSchemaVersion int64 = 1
+const ExpectedSchemaVersion int64 = 2
 
 var (
 	ErrDatabaseURLRequired = errors.New("database URL is required")
@@ -108,11 +108,11 @@ func Ready(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 		SELECT count(*)
 		FROM pg_catalog.pg_tables
 		WHERE schemaname = 'public'
-		  AND tablename IN ('runs', 'run_items', 'tasks', 'dialogues', 'evaluations', 'run_results')
+		  AND tablename IN ('runs', 'run_items', 'tasks', 'dialogues', 'evaluations', 'run_results', 'rate_limits')
 	`).Scan(&tableCount); err != nil {
 		return false, fmt.Errorf("inspect application tables: %w", ErrSchemaInspection)
 	}
-	return tableCount == 6, nil
+	return tableCount == 7, nil
 }
 
 func migrate(ctx context.Context, databaseURL string, up bool) error {
