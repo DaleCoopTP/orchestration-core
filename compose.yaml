@@ -61,6 +61,7 @@ services:
       API_KEY: ${API_KEY:-local-only-api-key-0123456789abcdef}
       API_LISTEN_ADDR: 0.0.0.0:8080
       ADMIN_LISTEN_ADDR: 0.0.0.0:8081
+      API_MAX_PENDING_TASKS: ${API_MAX_PENDING_TASKS:-0}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
       - "127.0.0.1:${API_ADMIN_PORT:-8081}:8081"
