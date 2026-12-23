@@ -189,10 +189,8 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	rows.Close()
-	for index := range snapshot.Items {
-		if err := s.loadItemSnapshot(ctx, tx, &snapshot.Items[index]); err != nil {
-			return appfinal.Snapshot{}, err
-		}
+	if err := loadSnapshotArtifacts(ctx, tx, &snapshot); err != nil {
+		return appfinal.Snapshot{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
@@ -200,69 +198,108 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 	return snapshot, nil
 }
 
-func (s *FinalizationStore) loadItemSnapshot(ctx context.Context, tx pgx.Tx, item *appfinal.Item) error {
-	rows, err := tx.Query(ctx, `
-		SELECT id,kind,run_id,run_item_id,dialogue_id,status,attempts,terminal_digest,last_error_stage,last_error_code
-		FROM tasks WHERE run_item_id=$1 ORDER BY kind
-	`, item.ID)
-	if err != nil {
-		return storageFailure(appfinal.ErrStorage, err)
+// loadSnapshotArtifacts attaches tasks, dialogues and evaluations with one query
+// each, so the cost in round trips does not grow with the run.
+func loadSnapshotArtifacts(ctx context.Context, tx pgx.Tx, snapshot *appfinal.Snapshot) error {
+	items := make(map[uuid.UUID]*appfinal.Item, len(snapshot.Items))
+	for index := range snapshot.Items {
+		items[snapshot.Items[index].ID] = &snapshot.Items[index]
 	}
-	for rows.Next() {
+	tasks, err := collectArtifacts(ctx, tx, `
+		SELECT id,kind,run_id,run_item_id,dialogue_id,status,attempts,terminal_digest,last_error_stage,last_error_code
+		FROM tasks WHERE run_item_id IN (SELECT id FROM run_items WHERE run_id=$1)
+	`, snapshot.RunID, func(row pgx.CollectableRow) (appfinal.Task, error) {
 		var task appfinal.Task
 		var digest []byte
 		var stage, code *string
-		if err := rows.Scan(&task.ID, &task.Kind, &task.RunID, &task.RunItemID, &task.DialogueID, &task.Status, &task.Attempt, &digest, &stage, &code); err != nil {
-			rows.Close()
-			return storageFailure(appfinal.ErrStorage, err)
+		if err := row.Scan(&task.ID, &task.Kind, &task.RunID, &task.RunItemID, &task.DialogueID, &task.Status, &task.Attempt, &digest, &stage, &code); err != nil {
+			return task, err
 		}
-		if len(digest) != 32 {
-			rows.Close()
-			return appfinal.ErrInvalidSnapshot
-		}
-		copy(task.TerminalDigest[:], digest)
 		task.Failure = finalizationFailure(stage, code)
-		switch task.Kind {
-		case queue.Dialogue:
-			item.DialogueTask = &task
-		case queue.Judge:
-			item.JudgeTask = &task
+		return task, copyDigest(&task.TerminalDigest, digest)
+	})
+	if err != nil {
+		return err
+	}
+	for index := range tasks {
+		task := &tasks[index]
+		item := items[task.RunItemID]
+		switch {
+		case item == nil:
+			return appfinal.ErrInvalidSnapshot
+		case task.Kind == queue.Dialogue:
+			item.DialogueTask = task
+		case task.Kind == queue.Judge:
+			item.JudgeTask = task
 		default:
-			rows.Close()
 			return appfinal.ErrInvalidSnapshot
 		}
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return storageFailure(appfinal.ErrStorage, err)
+	dialogues, err := collectArtifacts(ctx, tx, `
+		SELECT id,run_id,run_item_id,dialogue_task_id,successful_attempt,transcript_digest
+		FROM dialogues WHERE run_item_id IN (SELECT id FROM run_items WHERE run_id=$1)
+	`, snapshot.RunID, func(row pgx.CollectableRow) (appfinal.Dialogue, error) {
+		var dialogue appfinal.Dialogue
+		var digest []byte
+		if err := row.Scan(&dialogue.ID, &dialogue.RunID, &dialogue.RunItemID, &dialogue.TaskID, &dialogue.SuccessfulAttempt, &digest); err != nil {
+			return dialogue, err
+		}
+		return dialogue, copyDigest(&dialogue.TranscriptDigest, digest)
+	})
+	if err != nil {
+		return err
 	}
-	rows.Close()
-	var dialogue appfinal.Dialogue
-	var transcriptDigest []byte
-	err = tx.QueryRow(ctx, `SELECT id,run_id,run_item_id,dialogue_task_id,successful_attempt,transcript_digest FROM dialogues WHERE run_item_id=$1`, item.ID).
-		Scan(&dialogue.ID, &dialogue.RunID, &dialogue.RunItemID, &dialogue.TaskID, &dialogue.SuccessfulAttempt, &transcriptDigest)
-	if err == nil {
-		if len(transcriptDigest) != 32 {
+	for index := range dialogues {
+		item := items[dialogues[index].RunItemID]
+		if item == nil {
 			return appfinal.ErrInvalidSnapshot
 		}
-		copy(dialogue.TranscriptDigest[:], transcriptDigest)
-		item.Dialogue = &dialogue
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return storageFailure(appfinal.ErrStorage, err)
+		item.Dialogue = &dialogues[index]
 	}
-	var evaluation appfinal.Evaluation
-	var responseDigest []byte
-	err = tx.QueryRow(ctx, `SELECT id,run_id,run_item_id,judge_task_id,dialogue_id,response_digest,verdict,score_basis_points FROM evaluations WHERE run_item_id=$1`, item.ID).
-		Scan(&evaluation.ID, &evaluation.RunID, &evaluation.RunItemID, &evaluation.TaskID, &evaluation.DialogueID, &responseDigest, &evaluation.Verdict, &evaluation.ScoreBasisPoints)
-	if err == nil {
-		if len(responseDigest) != 32 {
+	evaluations, err := collectArtifacts(ctx, tx, `
+		SELECT id,run_id,run_item_id,judge_task_id,dialogue_id,response_digest,verdict,score_basis_points
+		FROM evaluations WHERE run_item_id IN (SELECT id FROM run_items WHERE run_id=$1)
+	`, snapshot.RunID, func(row pgx.CollectableRow) (appfinal.Evaluation, error) {
+		var evaluation appfinal.Evaluation
+		var digest []byte
+		if err := row.Scan(&evaluation.ID, &evaluation.RunID, &evaluation.RunItemID, &evaluation.TaskID, &evaluation.DialogueID, &digest, &evaluation.Verdict, &evaluation.ScoreBasisPoints); err != nil {
+			return evaluation, err
+		}
+		return evaluation, copyDigest(&evaluation.ResponseDigest, digest)
+	})
+	if err != nil {
+		return err
+	}
+	for index := range evaluations {
+		item := items[evaluations[index].RunItemID]
+		if item == nil {
 			return appfinal.ErrInvalidSnapshot
 		}
-		copy(evaluation.ResponseDigest[:], responseDigest)
-		item.Evaluation = &evaluation
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return storageFailure(appfinal.ErrStorage, err)
+		item.Evaluation = &evaluations[index]
 	}
+	return nil
+}
+
+func collectArtifacts[T any](ctx context.Context, tx pgx.Tx, query string, runID uuid.UUID, scan pgx.RowToFunc[T]) ([]T, error) {
+	rows, err := tx.Query(ctx, query, runID)
+	if err != nil {
+		return nil, storageFailure(appfinal.ErrStorage, err)
+	}
+	artifacts, err := pgx.CollectRows(rows, scan)
+	if errors.Is(err, appfinal.ErrInvalidSnapshot) {
+		return nil, appfinal.ErrInvalidSnapshot
+	}
+	if err != nil {
+		return nil, storageFailure(appfinal.ErrStorage, err)
+	}
+	return artifacts, nil
+}
+
+func copyDigest(target *[32]byte, source []byte) error {
+	if len(source) != len(target) {
+		return appfinal.ErrInvalidSnapshot
+	}
+	copy(target[:], source)
 	return nil
 }
 
