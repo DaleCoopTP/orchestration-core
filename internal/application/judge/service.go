@@ -36,7 +36,7 @@ type Context struct {
 	DialogueID                 uuid.UUID
 	LeasedWorker               string
 	LeaseToken                 uint64
-	LeaseExpiresAt             time.Time
+	LeaseActive                bool
 	Attempt                    int
 	ProfileKey                 string
 	ProfileVersion             string
@@ -70,7 +70,6 @@ type Success struct {
 	ResponseDigest    [32]byte
 	Verdict           string
 	ScoreBasisPoints  int
-	CompletedAt       time.Time
 }
 
 type Committer interface {
@@ -78,33 +77,27 @@ type Committer interface {
 }
 
 type IDSource interface{ NewID() (uuid.UUID, error) }
-type Clock interface{ Now() time.Time }
 
 type Service struct {
 	loader    ContextLoader
 	committer Committer
 	adapter   inference.Judge
 	ids       IDSource
-	clock     Clock
 }
 
-func NewService(loader ContextLoader, committer Committer, adapter inference.Judge, ids IDSource, clock Clock) *Service {
-	return &Service{loader: loader, committer: committer, adapter: adapter, ids: ids, clock: clock}
+func NewService(loader ContextLoader, committer Committer, adapter inference.Judge, ids IDSource) *Service {
+	return &Service{loader: loader, committer: committer, adapter: adapter, ids: ids}
 }
 
 func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
-	if s == nil || s.loader == nil || s.committer == nil || s.adapter == nil || s.ids == nil || s.clock == nil {
+	if s == nil || s.loader == nil || s.committer == nil || s.adapter == nil || s.ids == nil {
 		return ErrStorage
-	}
-	now := s.clock.Now()
-	if now.IsZero() {
-		return fmt.Errorf("read processing clock: %w", ErrStorage)
 	}
 	loaded, err := s.loader.LoadJudgeContext(ctx, lease)
 	if err != nil {
 		return err
 	}
-	profile, transcript, err := validateContext(lease, loaded, now)
+	profile, transcript, err := validateContext(lease, loaded)
 	if err != nil {
 		return permanent("invalid_context")
 	}
@@ -132,14 +125,10 @@ func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
 	if err != nil || evaluationID == uuid.Nil {
 		return fmt.Errorf("generate evaluation identity: %w", ErrStorage)
 	}
-	completedAt := s.clock.Now()
-	if completedAt.IsZero() {
-		return fmt.Errorf("read completion clock: %w", ErrStorage)
-	}
 	err = s.committer.CommitJudge(ctx, Success{
 		Lease: lease, EvaluationID: evaluationID, DialogueID: loaded.DialogueID,
 		ResponseVersion: ResponseVersionV1, ValidatedResponse: encoded, ResponseDigest: digest,
-		Verdict: verdict, ScoreBasisPoints: score, CompletedAt: completedAt,
+		Verdict: verdict, ScoreBasisPoints: score,
 	})
 	if errors.Is(err, ErrIntegrity) {
 		return permanent("integrity_conflict")
@@ -147,13 +136,13 @@ func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
 	return err
 }
 
-func validateContext(lease queue.Lease, loaded Context, now time.Time) (domain.RunProfile, appdialogue.Transcript, error) {
+func validateContext(lease queue.Lease, loaded Context) (domain.RunProfile, appdialogue.Transcript, error) {
 	if lease.ValidateIdentity() != nil || lease.Kind != queue.Judge || lease.DialogueID == nil ||
 		loaded.TaskID != lease.TaskID || loaded.TaskKind != queue.Judge || loaded.TaskStatus != domain.TaskLeased ||
 		loaded.RunID != lease.RunID || loaded.RunItemID != lease.RunItemID || loaded.DialogueID != *lease.DialogueID ||
 		loaded.RunStatus != domain.RunRunning || loaded.ItemStatus != domain.ItemDialogueDone ||
 		loaded.LeasedWorker != lease.WorkerID || loaded.LeaseToken != lease.Token || loaded.Attempt != lease.Attempt ||
-		!loaded.LeaseExpiresAt.After(now) || loaded.DialogueRunID != loaded.RunID || loaded.DialogueRunItemID != loaded.RunItemID ||
+		!loaded.LeaseActive || loaded.DialogueRunID != loaded.RunID || loaded.DialogueRunItemID != loaded.RunItemID ||
 		loaded.DialogueTaskID == uuid.Nil || loaded.DialogueTaskStatus != domain.TaskDone || loaded.EvaluationExists ||
 		loaded.TranscriptVersion != appdialogue.TranscriptVersionV1 || loaded.TranscriptDigest != loaded.DialogueTaskTerminalDigest {
 		return domain.RunProfile{}, appdialogue.Transcript{}, ErrIntegrity
@@ -247,7 +236,3 @@ func ResponseDigest(data []byte) [32]byte { return sha256.Sum256(data) }
 type UUIDv7Source struct{}
 
 func (UUIDv7Source) NewID() (uuid.UUID, error) { return uuid.NewV7() }
-
-type SystemClock struct{}
-
-func (SystemClock) Now() time.Time { return time.Now() }

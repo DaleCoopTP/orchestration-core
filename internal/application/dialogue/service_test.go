@@ -55,10 +55,6 @@ func (s *idStub) NewID() (uuid.UUID, error) {
 	return s.values[s.calls-1], nil
 }
 
-type clockStub struct{ value time.Time }
-
-func (s clockStub) Now() time.Time { return s.value }
-
 type inferenceSpy struct {
 	sim         []inference.SimulatorRequest
 	client      []inference.ClientRequest
@@ -110,7 +106,7 @@ func TestServiceBuildsCompletePairsWithStableIdentity(t *testing.T) {
 	events := []string{}
 	adapter := &inferenceSpy{stopAt: 3, stopReason: "complete", events: &events}
 	committer := &commitSpy{events: &events}
-	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{dialogueID, judgeID}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{dialogueID, judgeID}})
 	if err := service.Handle(context.Background(), lease); err != nil {
 		t.Fatalf("Handle() error = %v", err)
 	}
@@ -137,7 +133,7 @@ func TestClientFailureDoesNotCommitIncompletePair(t *testing.T) {
 	lease, loaded := validContext(t, profileWithStop(t, 4))
 	adapter := &inferenceSpy{clientErrAt: 2, clientErr: inference.ErrRemoteFailure}
 	committer := &commitSpy{}
-	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}})
 	err := service.Handle(context.Background(), lease)
 	failure, ok := recovery.AsHandlerFailure(err)
 	if !ok || failure.Retryability() != recovery.Retryable || len(committer.calls) != 0 || len(adapter.sim[1].PriorPairs) != 1 {
@@ -158,7 +154,7 @@ func TestStopPrecedenceAndCapAfterCompletePair(t *testing.T) {
 			lease, loaded := validContext(t, profileWithStop(t, 1))
 			adapter := &inferenceSpy{stopAt: test.stopAt, stopReason: string(test.reason)}
 			committer := &commitSpy{}
-			service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+			service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}})
 			if err := service.Handle(context.Background(), lease); err != nil {
 				t.Fatalf("Handle() = %v", err)
 			}
@@ -173,13 +169,13 @@ func TestContextMismatchAndIDFailurePrecedeExternalCalls(t *testing.T) {
 	lease, loaded := validContext(t, profileWithStop(t, 1))
 	loaded.LeaseToken++
 	adapter := &inferenceSpy{}
-	service := NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}})
 	if failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease)); !ok || failure.Retryability() != recovery.Permanent || len(adapter.sim) != 0 {
 		t.Fatalf("context mismatch was not permanent/pre-call")
 	}
 	lease, loaded = validContext(t, profileWithStop(t, 1))
 	ids := &idStub{values: []uuid.UUID{uuid.New()}, errAt: 1}
-	service = NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, ids, clockStub{testNow})
+	service = NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, ids)
 	if err := service.Handle(context.Background(), lease); !errors.Is(err, ErrStorage) || len(adapter.sim) != 0 {
 		t.Fatalf("ID failure = %v", err)
 	}
@@ -197,7 +193,7 @@ func TestUnsupportedAuthoritativeSimulatorModeIsPermanent(t *testing.T) {
 	}
 	lease, loaded := validContext(t, unsupported)
 	adapter := &inferenceSpy{}
-	service := NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, &commitSpy{}, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}})
 	failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
 	if !ok || failure.Retryability() != recovery.Permanent || len(adapter.sim) != 0 {
 		t.Fatalf("unsupported mode outcome = %v, calls=%d", failure, len(adapter.sim))
@@ -223,7 +219,7 @@ func TestOversizedTranscriptIsPermanentAndNotCommitted(t *testing.T) {
 	lease, loaded := validContext(t, profileWithStop(t, 5))
 	adapter := &inferenceSpy{message: string(bytes.Repeat([]byte("x"), 8<<10))}
 	committer := &commitSpy{}
-	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}}, clockStub{testNow})
+	service := NewService(loaderStub{value: loaded}, committer, testSimulator(adapter), adapter, &idStub{values: []uuid.UUID{uuid.New(), uuid.New()}})
 	failure, ok := recovery.AsHandlerFailure(service.Handle(context.Background(), lease))
 	if !ok || failure.Retryability() != recovery.Permanent || len(committer.calls) != 0 {
 		t.Fatalf("oversized outcome = %v, commits=%d", failure, len(committer.calls))
@@ -259,7 +255,7 @@ func validContext(t *testing.T, profile domain.RunProfile) (queue.Lease, Context
 	}
 	lease := queue.Lease{TaskID: uuid.New(), RunID: uuid.New(), RunItemID: uuid.New(), Kind: queue.Dialogue, WorkerID: "worker", Token: 1, Attempt: 1, StartedAt: testNow.Add(-time.Second), ExpiresAt: testNow.Add(time.Minute)}
 	identity := profile.Identity()
-	return lease, Context{TaskID: lease.TaskID, TaskKind: queue.Dialogue, TaskStatus: domain.TaskLeased, RunID: lease.RunID, RunStatus: domain.RunRunning, RunItemID: lease.RunItemID, ItemStatus: domain.ItemPending, ProfileKey: string(identity.Key), ProfileVersion: string(identity.Version), ProfileSnapshot: snapshot, ItemSeed: bytes.Repeat([]byte{1}, 32), LeasedWorker: lease.WorkerID, LeaseToken: lease.Token, LeaseExpiresAt: lease.ExpiresAt, Attempt: lease.Attempt}
+	return lease, Context{TaskID: lease.TaskID, TaskKind: queue.Dialogue, TaskStatus: domain.TaskLeased, RunID: lease.RunID, RunStatus: domain.RunRunning, RunItemID: lease.RunItemID, ItemStatus: domain.ItemPending, ProfileKey: string(identity.Key), ProfileVersion: string(identity.Version), ProfileSnapshot: snapshot, ItemSeed: bytes.Repeat([]byte{1}, 32), LeasedWorker: lease.WorkerID, LeaseToken: lease.Token, LeaseActive: true, Attempt: lease.Attempt}
 }
 
 func profileWithStop(t *testing.T, cap uint64) domain.RunProfile {

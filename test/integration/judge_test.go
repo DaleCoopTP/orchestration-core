@@ -26,14 +26,14 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	for _, verdict := range []string{"pass", "fail"} {
 		verdict := verdict
 		t.Run(verdict+" success bundle is atomic", func(t *testing.T) {
-			lease, now := prepareJudgeLease(t, ctx, pool, "judge-"+verdict, 3)
+			lease := prepareJudgeLease(t, ctx, pool, "judge-"+verdict, 3)
 			score := 100
 			if verdict == "fail" {
 				score = 0
 			}
 			service := appjudge.NewService(
 				pgstore.NewJudgeStore(pool), pgstore.NewJudgeStore(pool),
-				integrationJudge{verdict: verdict, score: score}, judgeIDSource{uuid.New()}, judgeTestClock{now.Add(time.Second)},
+				integrationJudge{verdict: verdict, score: score}, judgeIDSource{uuid.New()},
 			)
 			if err := service.Handle(ctx, lease); err != nil {
 				t.Fatal(err)
@@ -43,9 +43,9 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	}
 
 	t.Run("rollback and fencing leave base state", func(t *testing.T) {
-		lease, now := prepareJudgeLease(t, ctx, pool, "judge-fencing", 3)
+		lease := prepareJudgeLease(t, ctx, pool, "judge-fencing", 3)
 		store := pgstore.NewJudgeStore(pool)
-		success := judgeSuccess(t, lease, uuid.New(), "pass", now.Add(time.Second))
+		success := judgeSuccess(t, lease, uuid.New(), "pass")
 		conflicting := success
 		conflicting.DialogueID = uuid.New()
 		if err := store.CommitJudge(ctx, conflicting); !errors.Is(err, appjudge.ErrIntegrity) {
@@ -72,9 +72,9 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	})
 
 	t.Run("exact concurrent replay accepted and conflict rejected", func(t *testing.T) {
-		lease, now := prepareJudgeLease(t, ctx, pool, "judge-replay", 3)
+		lease := prepareJudgeLease(t, ctx, pool, "judge-replay", 3)
 		store := pgstore.NewJudgeStore(pool)
-		success := judgeSuccess(t, lease, uuid.New(), "pass", now.Add(time.Second))
+		success := judgeSuccess(t, lease, uuid.New(), "pass")
 		start := make(chan struct{})
 		results := make(chan error, 2)
 		var group sync.WaitGroup
@@ -114,12 +114,12 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			{"dead_letter", 1, recovery.Retryable, "dead_letter", "failed"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				lease, now := prepareJudgeLease(t, ctx, pool, "judge-"+test.name, test.attempts)
+				lease := prepareJudgeLease(t, ctx, pool, "judge-"+test.name, test.attempts)
 				safe, _ := domain.NewSafeFailure(domain.FailureStageJudge, "invalid_response")
 				failure, _ := recovery.NewHandlerFailure(test.failure, safe)
-				request := recovery.FailureRequest{Lease: lease, Now: now.Add(time.Second), Failure: failure}
+				request := recovery.FailureRequest{Lease: lease, Failure: failure}
 				if test.failure == recovery.Retryable {
-					request.NextAttemptAt = now.Add(3 * time.Second)
+					request.RetryAfter = 3 * time.Second
 				}
 				store, _ := pgstore.NewTaskRecovery(pool, recovery.DefaultPolicy(), recovery.NoJitter{})
 				if _, err := store.ResolveFailure(ctx, request); err != nil {
@@ -138,12 +138,12 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	})
 
 	t.Run("queue kinds remain isolated", func(t *testing.T) {
-		judgeLease, now := prepareJudgeLease(t, ctx, pool, "judge-role", 3)
+		judgeLease := prepareJudgeLease(t, ctx, pool, "judge-role", 3)
 		runID, itemID, taskID := uuid.New(), uuid.New(), uuid.New()
 		insertRunningRun(t, ctx, pool, runID.String(), "role-"+runID.String())
 		insertPendingItem(t, ctx, pool, itemID.String(), runID.String(), 0, 0)
 		insertPendingTask(t, ctx, pool, taskID.String(), "dialogue", runID.String(), itemID.String(), "")
-		dialogueLease, found, err := pgstore.NewTaskQueue(pool).Claim(ctx, queue.ClaimRequest{Kind: queue.Dialogue, WorkerID: "dialogue-role", Now: now, LeaseDuration: time.Minute})
+		dialogueLease, found, err := pgstore.NewTaskQueue(pool).Claim(ctx, queue.ClaimRequest{Kind: queue.Dialogue, WorkerID: "dialogue-role", LeaseDuration: time.Minute})
 		if err != nil || !found || dialogueLease.Kind != queue.Dialogue || dialogueLease.TaskID != taskID {
 			t.Fatalf("dialogue claim = %#v/%t/%v", dialogueLease, found, err)
 		}
@@ -153,11 +153,11 @@ func assertJudgeProcessing(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	})
 }
 
-func prepareJudgeLease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, worker string, maxAttempts int) (queue.Lease, time.Time) {
+func prepareJudgeLease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, worker string, maxAttempts int) queue.Lease {
 	t.Helper()
-	dialogueLease, now := prepareDialogueLease(t, ctx, pool, "dialogue-for-"+worker)
+	dialogueLease := prepareDialogueLease(t, ctx, pool, "dialogue-for-"+worker)
 	dialogueID, judgeTaskID := uuid.New(), uuid.New()
-	if err := pgstore.NewDialogueStore(pool).CommitDialogue(ctx, dialogueSuccess(t, dialogueLease, dialogueID, judgeTaskID, now.Add(time.Second))); err != nil {
+	if err := pgstore.NewDialogueStore(pool).CommitDialogue(ctx, dialogueSuccess(t, dialogueLease, dialogueID, judgeTaskID)); err != nil {
 		t.Fatal(err)
 	}
 	if maxAttempts != queue.DefaultMaxAttempts {
@@ -165,15 +165,14 @@ func prepareJudgeLease(t *testing.T, ctx context.Context, pool *pgxpool.Pool, wo
 			t.Fatal(err)
 		}
 	}
-	claimAt := now.Add(2 * time.Second)
-	lease, found, err := pgstore.NewTaskQueue(pool).Claim(ctx, queue.ClaimRequest{Kind: queue.Judge, WorkerID: worker, Now: claimAt, LeaseDuration: time.Minute})
+	lease, found, err := pgstore.NewTaskQueue(pool).Claim(ctx, queue.ClaimRequest{Kind: queue.Judge, WorkerID: worker, LeaseDuration: time.Minute})
 	if err != nil || !found {
 		t.Fatalf("judge claim = %t/%v", found, err)
 	}
-	return lease, claimAt
+	return lease
 }
 
-func judgeSuccess(t *testing.T, lease queue.Lease, evaluationID uuid.UUID, verdict string, completedAt time.Time) appjudge.Success {
+func judgeSuccess(t *testing.T, lease queue.Lease, evaluationID uuid.UUID, verdict string) appjudge.Success {
 	t.Helper()
 	wireScore := 100
 	basisPoints := 10000
@@ -184,7 +183,7 @@ func judgeSuccess(t *testing.T, lease queue.Lease, evaluationID uuid.UUID, verdi
 	return appjudge.Success{
 		Lease: lease, EvaluationID: evaluationID, DialogueID: *lease.DialogueID,
 		ResponseVersion: appjudge.ResponseVersionV1, ValidatedResponse: encoded, ResponseDigest: digest,
-		Verdict: verdict, ScoreBasisPoints: basisPoints, CompletedAt: completedAt,
+		Verdict: verdict, ScoreBasisPoints: basisPoints,
 	}
 }
 
@@ -248,7 +247,3 @@ func (a integrationJudge) Judge(_ context.Context, request inference.JudgeReques
 type judgeIDSource struct{ value uuid.UUID }
 
 func (s judgeIDSource) NewID() (uuid.UUID, error) { return s.value, nil }
-
-type judgeTestClock struct{ value time.Time }
-
-func (c judgeTestClock) Now() time.Time { return c.value }

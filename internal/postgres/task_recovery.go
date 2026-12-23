@@ -32,7 +32,7 @@ func (r *TaskRecovery) ResolveFailure(ctx context.Context, request recovery.Fail
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return "", recovery.ErrStorage
+		return "", storageFailure(recovery.ErrStorage, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	resolution, err := r.ResolveFailureTx(ctx, tx, request)
@@ -40,7 +40,7 @@ func (r *TaskRecovery) ResolveFailure(ctx context.Context, request recovery.Fail
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", recovery.ErrStorage
+		return "", storageFailure(recovery.ErrStorage, err)
 	}
 	return resolution, nil
 }
@@ -70,10 +70,14 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 		return "", queue.ErrLeaseLost
 	}
 	if err != nil {
-		return "", recovery.ErrStorage
+		return "", storageFailure(recovery.ErrStorage, err)
+	}
+	var databaseNow time.Time
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
+		return "", storageFailure(recovery.ErrStorage, err)
 	}
 	if status != string(domain.TaskLeased) || worker == nil || *worker != request.Lease.WorkerID ||
-		token != int64(request.Lease.Token) || expiresAt == nil || !expiresAt.After(request.Now) {
+		token != int64(request.Lease.Token) || expiresAt == nil || !expiresAt.After(databaseNow) {
 		return "", queue.ErrLeaseLost
 	}
 
@@ -85,10 +89,10 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 				lease_expires_at = NULL, next_attempt_at = $4,
 				last_error_stage = $5, last_error_code = $6, updated_at = $3
 			WHERE id = $1 AND status = 'leased' AND leased_worker = $2 AND lease_token = $7
-		`, request.Lease.TaskID, request.Lease.WorkerID, request.Now, request.NextAttemptAt,
+		`, request.Lease.TaskID, request.Lease.WorkerID, databaseNow, databaseNow.Add(request.RetryAfter),
 			safe.Stage(), safe.Code(), int64(request.Lease.Token))
 		if err != nil || command.RowsAffected() != 1 {
-			return "", recovery.ErrStorage
+			return "", storageFailure(recovery.ErrStorage, err)
 		}
 		return recovery.ResolutionRequeued, nil
 	}
@@ -110,12 +114,12 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 			last_error_stage = $5, last_error_code = $6,
 			terminal_at = $3, terminal_digest = $7, updated_at = $3
 		WHERE id = $1 AND status = 'leased' AND leased_worker = $2 AND lease_token = $8
-	`, request.Lease.TaskID, request.Lease.WorkerID, request.Now, terminalStatus,
+	`, request.Lease.TaskID, request.Lease.WorkerID, databaseNow, terminalStatus,
 		safe.Stage(), safe.Code(), digest[:], int64(request.Lease.Token))
 	if err != nil || command.RowsAffected() != 1 {
-		return "", recovery.ErrStorage
+		return "", storageFailure(recovery.ErrStorage, err)
 	}
-	if err := failItem(ctx, tx, itemID, request.Now, safe); err != nil {
+	if err := failItem(ctx, tx, itemID, databaseNow, safe); err != nil {
 		return "", err
 	}
 	return resolution, nil
@@ -124,12 +128,12 @@ func (r *TaskRecovery) ResolveFailureTx(ctx context.Context, tx pgx.Tx, request 
 func (r *TaskRecovery) ReapExpired(ctx context.Context) (recovery.ReapSummary, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return recovery.ReapSummary{}, recovery.ErrStorage
+		return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var databaseNow time.Time
 	if err := tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&databaseNow); err != nil {
-		return recovery.ReapSummary{}, recovery.ErrStorage
+		return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 	}
 	type expiredTask struct {
 		id          uuid.UUID
@@ -149,33 +153,33 @@ func (r *TaskRecovery) ReapExpired(ctx context.Context) (recovery.ReapSummary, e
 		LIMIT $2
 	`, databaseNow.Add(-r.policy.ReclaimGrace), r.policy.ReaperBatch)
 	if err != nil {
-		return recovery.ReapSummary{}, recovery.ErrStorage
+		return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 	}
 	var tasks []expiredTask
 	for rows.Next() {
 		var task expiredTask
 		if err := rows.Scan(&task.id, &task.kind, &task.itemID, &task.worker, &task.token, &task.attempts, &task.maxAttempts); err != nil {
 			rows.Close()
-			return recovery.ReapSummary{}, recovery.ErrStorage
+			return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 		}
 		tasks = append(tasks, task)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return recovery.ReapSummary{}, recovery.ErrStorage
+		return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 	}
 	rows.Close()
 
 	safe, err := domain.NewSafeFailure(domain.FailureStageQueue, "lease_expired")
 	if err != nil {
-		return recovery.ReapSummary{}, recovery.ErrStorage
+		return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 	}
 	var summary recovery.ReapSummary
 	for _, task := range tasks {
 		if task.attempts < task.maxAttempts {
 			delay, err := r.policy.RetryDelay(task.kind, task.attempts, r.jitter)
 			if err != nil {
-				return recovery.ReapSummary{}, recovery.ErrStorage
+				return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 			}
 			command, err := tx.Exec(ctx, `
 				UPDATE tasks
@@ -185,14 +189,14 @@ func (r *TaskRecovery) ReapExpired(ctx context.Context) (recovery.ReapSummary, e
 				WHERE id = $1 AND status = 'leased' AND leased_worker = $2 AND lease_token = $7
 			`, task.id, task.worker, databaseNow, databaseNow.Add(delay), safe.Stage(), safe.Code(), task.token)
 			if err != nil || command.RowsAffected() != 1 {
-				return recovery.ReapSummary{}, recovery.ErrStorage
+				return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 			}
 			summary.Requeued++
 			continue
 		}
 		digest, err := recovery.FailureDigest(domain.TaskDeadLetter, safe)
 		if err != nil {
-			return recovery.ReapSummary{}, recovery.ErrStorage
+			return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 		}
 		command, err := tx.Exec(ctx, `
 			UPDATE tasks
@@ -203,7 +207,7 @@ func (r *TaskRecovery) ReapExpired(ctx context.Context) (recovery.ReapSummary, e
 			WHERE id = $1 AND status = 'leased' AND leased_worker = $2 AND lease_token = $7
 		`, task.id, task.worker, databaseNow, safe.Stage(), safe.Code(), digest[:], task.token)
 		if err != nil || command.RowsAffected() != 1 {
-			return recovery.ReapSummary{}, recovery.ErrStorage
+			return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 		}
 		if err := failItem(ctx, tx, task.itemID, databaseNow, safe); err != nil {
 			return recovery.ReapSummary{}, err
@@ -211,7 +215,7 @@ func (r *TaskRecovery) ReapExpired(ctx context.Context) (recovery.ReapSummary, e
 		summary.DeadLetter++
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return recovery.ReapSummary{}, recovery.ErrStorage
+		return recovery.ReapSummary{}, storageFailure(recovery.ErrStorage, err)
 	}
 	return summary, nil
 }
@@ -223,7 +227,7 @@ func failItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, now time.Time, f
 		WHERE id = $1 AND status IN ('pending', 'dialogue_done')
 	`, itemID, failure.Stage(), failure.Code(), now)
 	if err != nil || command.RowsAffected() != 1 {
-		return recovery.ErrStorage
+		return storageFailure(recovery.ErrStorage, err)
 	}
 	return nil
 }

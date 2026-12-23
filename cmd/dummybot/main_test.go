@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/DaleCoopTP/orchestration-core/internal/inference"
 )
 
 const validRequest = `{"protocol":"inference/v1","identity":{"run_id":"run","item_id":"item","dialogue_id":"dialogue","turn":1},"simulator_message":"hello","prior_pairs":null}`
@@ -28,6 +31,26 @@ func TestHandlerHealthAndDeterministicReply(t *testing.T) {
 	h.ServeHTTP(second, secondRequest)
 	if first.Code != http.StatusOK || first.Body.String() != second.Body.String() {
 		t.Fatalf("responses: %d %d", first.Code, second.Code)
+	}
+}
+
+func TestHandlerServesSimulatorReplies(t *testing.T) {
+	body, err := json.Marshal(inference.SimulatorRequest{
+		Protocol:        inference.ProtocolV1,
+		Identity:        inference.Identity{RunID: "run", ItemID: "item", DialogueID: "dialogue", Turn: 1},
+		Scenario:        "scenario",
+		SimulatorConfig: "config",
+		ItemSeed:        inference.NewItemSeed(make([]byte, 32)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/simulate", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"dialogue_id":"dialogue"`) {
+		t.Fatalf("simulate: %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 

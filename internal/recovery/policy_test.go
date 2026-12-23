@@ -52,3 +52,22 @@ func TestTypedRetryability(t *testing.T) {
 		t.Fatal("untyped error was classified")
 	}
 }
+
+func TestUniformJitterSpreadsDelaysWithinPolicy(t *testing.T) {
+	policy := DefaultPolicy()
+	delays := map[time.Duration]struct{}{}
+	for range 1000 {
+		heartbeat, err := policy.HeartbeatDelay(UniformJitter{})
+		if err != nil {
+			t.Fatalf("heartbeat delay: %v", err)
+		}
+		delays[heartbeat] = struct{}{}
+		retry, err := policy.RetryDelay(queue.Dialogue, 1, UniformJitter{})
+		if err != nil || retry < 4500*time.Millisecond || retry > 5500*time.Millisecond {
+			t.Fatalf("retry delay = %v/%v", retry, err)
+		}
+	}
+	if len(delays) < 100 {
+		t.Fatalf("distinct heartbeat delays = %d", len(delays))
+	}
+}

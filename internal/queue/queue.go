@@ -35,15 +35,16 @@ const (
 
 func (k Kind) Valid() bool { return k == Dialogue || k == Judge }
 
+// Lease timing is always evaluated against the PostgreSQL clock, so requests
+// carry durations and never a worker-side timestamp.
 type ClaimRequest struct {
 	Kind          Kind
 	WorkerID      string
-	Now           time.Time
 	LeaseDuration time.Duration
 }
 
 func (r ClaimRequest) Validate() error {
-	if !r.Kind.Valid() || !validWorker(r.WorkerID) || r.Now.IsZero() || !validExpiry(r.Now, r.LeaseDuration) {
+	if !r.Kind.Valid() || !validWorker(r.WorkerID) || r.LeaseDuration <= 0 {
 		return ErrInvalidRequest
 	}
 	return nil
@@ -71,12 +72,11 @@ func (l Lease) ValidateIdentity() error {
 
 type HeartbeatRequest struct {
 	Lease         Lease
-	Now           time.Time
 	LeaseDuration time.Duration
 }
 
 func (r HeartbeatRequest) Validate() error {
-	if r.Lease.ValidateIdentity() != nil || r.Now.IsZero() || !validExpiry(r.Now, r.LeaseDuration) {
+	if r.Lease.ValidateIdentity() != nil || r.LeaseDuration <= 0 {
 		return ErrInvalidRequest
 	}
 	return nil
@@ -117,12 +117,11 @@ func (o TerminalOutcome) Validate() error {
 
 type TerminalRequest struct {
 	Lease   Lease
-	Now     time.Time
 	Outcome TerminalOutcome
 }
 
 func (r TerminalRequest) Validate() error {
-	if r.Lease.ValidateIdentity() != nil || r.Now.IsZero() || r.Outcome.Validate() != nil {
+	if r.Lease.ValidateIdentity() != nil || r.Outcome.Validate() != nil {
 		return ErrInvalidRequest
 	}
 	return nil
@@ -137,8 +136,4 @@ const (
 
 func validWorker(worker string) bool {
 	return worker == strings.TrimSpace(worker) && len(worker) > 0 && len(worker) <= 256
-}
-
-func validExpiry(now time.Time, duration time.Duration) bool {
-	return duration > 0 && now.Add(duration).After(now)
 }

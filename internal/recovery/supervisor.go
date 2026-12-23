@@ -2,14 +2,19 @@ package recovery
 
 import (
 	"context"
-	"errors"
 	"time"
 )
 
-var ErrSupervisorOperational = errors.New("recovery supervisor operational failure")
+// reapTimeout bounds one reaper transaction so a stalled connection cannot stop
+// recovery for good.
+const reapTimeout = 10 * time.Second
 
 type Reaper interface {
 	ReapExpired(context.Context) (ReapSummary, error)
+}
+
+type FailureReporter interface {
+	ReportFailure(ctx context.Context, operation string, err error)
 }
 
 type SupervisorTicker interface {
@@ -22,10 +27,13 @@ type SupervisorTickerFactory interface {
 }
 
 type Supervisor struct {
-	policy  Policy
-	tickers SupervisorTickerFactory
-	reaper  Reaper
+	policy   Policy
+	tickers  SupervisorTickerFactory
+	reaper   Reaper
+	reporter FailureReporter
 }
+
+func (s *Supervisor) SetFailureReporter(reporter FailureReporter) { s.reporter = reporter }
 
 func NewSupervisor(policy Policy, tickers SupervisorTickerFactory, reaper Reaper) (*Supervisor, error) {
 	if policy.Validate() != nil || tickers == nil || reaper == nil {
@@ -34,6 +42,8 @@ func NewSupervisor(policy Policy, tickers SupervisorTickerFactory, reaper Reaper
 	return &Supervisor{policy: policy, tickers: tickers, reaper: reaper}, nil
 }
 
+// Run reaps on every tick until ctx is cancelled. A failed pass is reported and
+// retried on the next tick: leases stay expired in PostgreSQL, nothing is lost.
 func (s *Supervisor) Run(ctx context.Context) error {
 	ticker := s.tickers.NewTicker(s.policy.ReaperInterval)
 	defer ticker.Stop()
@@ -45,10 +55,16 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			if _, err := s.reaper.ReapExpired(ctx); err != nil {
-				return ErrSupervisorOperational
-			}
+			s.reap(ctx)
 		}
+	}
+}
+
+func (s *Supervisor) reap(ctx context.Context) {
+	reapCtx, cancel := context.WithTimeout(ctx, reapTimeout)
+	defer cancel()
+	if _, err := s.reaper.ReapExpired(reapCtx); err != nil && ctx.Err() == nil && s.reporter != nil {
+		s.reporter.ReportFailure(ctx, "lease_reaper", err)
 	}
 }
 

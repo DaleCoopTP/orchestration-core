@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
@@ -36,7 +35,7 @@ type Context struct {
 	ItemSeed        []byte
 	LeasedWorker    string
 	LeaseToken      uint64
-	LeaseExpiresAt  time.Time
+	LeaseActive     bool
 	Attempt         int
 	DialogueExists  bool
 }
@@ -54,7 +53,6 @@ type Success struct {
 	TranscriptDigest  [32]byte
 	StopReason        domain.StopReason
 	CompletedPairs    int
-	CompletedAt       time.Time
 }
 
 type Committer interface {
@@ -75,7 +73,6 @@ func (r StaticSimulatorResolver) ResolveSimulator(mode string) (inference.Simula
 }
 
 type IDSource interface{ NewID() (uuid.UUID, error) }
-type Clock interface{ Now() time.Time }
 
 type Service struct {
 	loader     ContextLoader
@@ -83,26 +80,21 @@ type Service struct {
 	simulators SimulatorResolver
 	client     inference.ClientBot
 	ids        IDSource
-	clock      Clock
 }
 
-func NewService(loader ContextLoader, committer Committer, simulators SimulatorResolver, client inference.ClientBot, ids IDSource, clock Clock) *Service {
-	return &Service{loader: loader, committer: committer, simulators: simulators, client: client, ids: ids, clock: clock}
+func NewService(loader ContextLoader, committer Committer, simulators SimulatorResolver, client inference.ClientBot, ids IDSource) *Service {
+	return &Service{loader: loader, committer: committer, simulators: simulators, client: client, ids: ids}
 }
 
 func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
-	if s == nil || s.loader == nil || s.committer == nil || s.simulators == nil || s.client == nil || s.ids == nil || s.clock == nil {
+	if s == nil || s.loader == nil || s.committer == nil || s.simulators == nil || s.client == nil || s.ids == nil {
 		return ErrStorage
-	}
-	now := s.clock.Now()
-	if now.IsZero() {
-		return fmt.Errorf("read processing clock: %w", ErrStorage)
 	}
 	loaded, err := s.loader.LoadDialogueContext(ctx, lease)
 	if err != nil {
 		return err
 	}
-	profile, err := validateContext(lease, loaded, now)
+	profile, err := validateContext(lease, loaded)
 	if err != nil {
 		return permanent("invalid_context")
 	}
@@ -131,14 +123,10 @@ func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
 	if err != nil {
 		return permanent("transcript_too_large")
 	}
-	completedAt := s.clock.Now()
-	if completedAt.IsZero() {
-		return fmt.Errorf("read completion clock: %w", ErrStorage)
-	}
 	err = s.committer.CommitDialogue(ctx, Success{
 		Lease: lease, DialogueID: dialogueID, JudgeTaskID: judgeTaskID,
 		TranscriptVersion: TranscriptVersionV1, Transcript: encoded, TranscriptDigest: digest,
-		StopReason: stopReason, CompletedPairs: len(pairs), CompletedAt: completedAt,
+		StopReason: stopReason, CompletedPairs: len(pairs),
 	})
 	if errors.Is(err, ErrIntegrity) {
 		return permanent("integrity_conflict")
@@ -146,12 +134,12 @@ func (s *Service) Handle(ctx context.Context, lease queue.Lease) error {
 	return err
 }
 
-func validateContext(lease queue.Lease, loaded Context, now time.Time) (domain.RunProfile, error) {
+func validateContext(lease queue.Lease, loaded Context) (domain.RunProfile, error) {
 	if lease.ValidateIdentity() != nil || lease.Kind != queue.Dialogue ||
 		loaded.TaskID != lease.TaskID || loaded.TaskKind != queue.Dialogue || loaded.TaskStatus != domain.TaskLeased ||
 		loaded.RunID != lease.RunID || loaded.RunStatus != domain.RunRunning || loaded.RunItemID != lease.RunItemID ||
 		loaded.ItemStatus != domain.ItemPending || loaded.LeasedWorker != lease.WorkerID || loaded.LeaseToken != lease.Token ||
-		!loaded.LeaseExpiresAt.After(now) || loaded.Attempt != lease.Attempt || loaded.DialogueExists || len(loaded.ItemSeed) != 32 {
+		!loaded.LeaseActive || loaded.Attempt != lease.Attempt || loaded.DialogueExists || len(loaded.ItemSeed) != 32 {
 		return domain.RunProfile{}, ErrIntegrity
 	}
 	profile, err := profiles.UnmarshalSnapshot(loaded.ProfileSnapshot)
@@ -233,7 +221,3 @@ func handlerFailure(kind recovery.Retryability, code domain.FailureCode) error {
 type UUIDv7Source struct{}
 
 func (UUIDv7Source) NewID() (uuid.UUID, error) { return uuid.NewV7() }
-
-type SystemClock struct{}
-
-func (SystemClock) Now() time.Time { return time.Now() }

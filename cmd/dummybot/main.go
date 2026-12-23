@@ -29,38 +29,29 @@ func handler() http.Handler {
 func newHandler(syntheticTestMode bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/v1/reply", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		defer r.Body.Close()
-		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
-		if err != nil {
-			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		var q inference.ClientRequest
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&q); err != nil || dec.Decode(&struct{}{}) != io.EOF {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		out, err := (deterministic.Adapters{}).Reply(r.Context(), q)
-		if err != nil {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(out)
-	})
+	mux.HandleFunc("/v1/reply", synthetic(deterministic.Adapters{}.Reply))
+	mux.HandleFunc("/v1/simulate", synthetic(deterministic.Adapters{}.Simulate))
 	if syntheticTestMode {
 		provider := &syntheticProvider{attempts: make(map[string]int)}
 		mux.HandleFunc("/v1/test/client", provider.client)
 		mux.HandleFunc("/v1/test/judge", provider.judge)
 	}
 	return mux
+}
+
+func synthetic[Request, Response any](respond func(context.Context, Request) (Response, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request Request
+		if !decodeSynthetic(w, r, &request) {
+			return
+		}
+		response, err := respond(r.Context(), request)
+		if err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		writeSynthetic(w, response)
+	}
 }
 
 type syntheticProvider struct {
@@ -92,7 +83,19 @@ func decodeSynthetic[T any](w http.ResponseWriter, r *http.Request, out *T) bool
 		return false
 	}
 	defer r.Body.Close()
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyLimit))
+	// Read the whole body first so that an oversized request is reported as such
+	// even when its leading bytes are already invalid JSON.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return false
+		}
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		http.Error(w, "invalid request", http.StatusBadRequest)

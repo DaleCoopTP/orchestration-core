@@ -146,7 +146,7 @@ func TestRunnerTreatsHandlerLeaseLossAsCompletedAttempt(t *testing.T) {
 	runner := newTestRunner(t, policy, tickers, &fakeStore{}, HandlerFunc(func(context.Context, queue.Lease) error {
 		return queue.ErrLeaseLost
 	}))
-	if err := runner.runLease(context.Background(), testLease(1)); err != nil {
+	if err := runner.runLease(context.Background(), testLease(1), time.Now()); err != nil {
 		t.Fatalf("runLease() error = %v", err)
 	}
 }
@@ -217,6 +217,7 @@ type fakeStore struct {
 	mu           sync.Mutex
 	leases       []queue.Lease
 	claims       int
+	claimErrs    []error
 	heartbeats   int
 	heartbeatErr error
 }
@@ -225,6 +226,11 @@ func (s *fakeStore) Claim(context.Context, queue.ClaimRequest) (queue.Lease, boo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.claims++
+	if len(s.claimErrs) > 0 {
+		err := s.claimErrs[0]
+		s.claimErrs = s.claimErrs[1:]
+		return queue.Lease{}, false, err
+	}
 	if len(s.leases) == 0 {
 		return queue.Lease{}, false, nil
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/domain"
 	"github.com/DaleCoopTP/orchestration-core/internal/profiles"
@@ -23,7 +22,7 @@ func TestCreateRejectsInvalidCommandBeforeDependencies(t *testing.T) {
 	for index, command := range tests {
 		t.Run(fmt.Sprintf("case-%d", index), func(t *testing.T) {
 			dependencies := newSpies()
-			service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+			service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 			_, err := service.Create(context.Background(), command)
 			if !errors.Is(err, ErrInvalidCommand) {
 				t.Fatalf("Create() error = %v, want invalid command", err)
@@ -37,7 +36,7 @@ func TestCreateMissingOrInvalidProfileAvoidsGenerationAndTransaction(t *testing.
 	t.Run("missing", func(t *testing.T) {
 		dependencies := newSpies()
 		dependencies.resolver.err = profiles.ErrProfileNotFound
-		service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+		service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 		_, err := service.Create(context.Background(), validCommand())
 		if !errors.Is(err, ErrProfileNotFound) {
 			t.Fatalf("Create() error = %v, want profile not found", err)
@@ -48,7 +47,7 @@ func TestCreateMissingOrInvalidProfileAvoidsGenerationAndTransaction(t *testing.
 	t.Run("invalid", func(t *testing.T) {
 		dependencies := newSpies()
 		dependencies.resolver.profile = domain.RunProfile{}
-		service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+		service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 		_, err := service.Create(context.Background(), validCommand())
 		if !errors.Is(err, ErrInvalidProfile) {
 			t.Fatalf("Create() error = %v, want invalid profile", err)
@@ -59,7 +58,7 @@ func TestCreateMissingOrInvalidProfileAvoidsGenerationAndTransaction(t *testing.
 
 func TestCreateMaterializesDeterministicGraph(t *testing.T) {
 	dependencies := newSpies()
-	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 	command := validCommand()
 	command.SampleCount = 3
 	result, err := service.Create(context.Background(), command)
@@ -81,9 +80,6 @@ func TestCreateMaterializesDeterministicGraph(t *testing.T) {
 		if item.Ordinal != uint64(index) || item.SampleIndex != uint64(index) || item.Seed != wantSeed {
 			t.Fatalf("item[%d] = %+v", index, item)
 		}
-		if !item.NextAttemptAt.Equal(dependencies.clock.now) {
-			t.Fatalf("item[%d] next attempt = %v", index, item.NextAttemptAt)
-		}
 	}
 	manifestEntries := make([]domain.ManifestEntry, len(graph.Items))
 	for i, item := range graph.Items {
@@ -100,7 +96,7 @@ func TestCreateMaterializesDeterministicGraph(t *testing.T) {
 	if graph.ManifestHash != wantDigest {
 		t.Fatalf("manifest digest = %x, want %x", graph.ManifestHash, wantDigest)
 	}
-	dependencies.assertCounts(t, counts{profile: 1, lookup: 1, clock: 1, seed: 1, id: 7, store: 1})
+	dependencies.assertCounts(t, counts{profile: 1, lookup: 1, seed: 1, id: 7, store: 1})
 }
 
 func TestCreateUsesSuppliedSeedWithoutSeedSource(t *testing.T) {
@@ -115,14 +111,14 @@ func TestCreateUsesSuppliedSeedWithoutSeedSource(t *testing.T) {
 	}
 	command := validCommand()
 	command.Seed = seed
-	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 	if _, err := service.Create(context.Background(), command); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if dependencies.store.graph.SeedRoot != domain.SeedRoot(seedBytes) {
 		t.Fatalf("stored seed = %x, want %x", dependencies.store.graph.SeedRoot, seedBytes)
 	}
-	dependencies.assertCounts(t, counts{profile: 1, lookup: 1, clock: 1, id: 3, store: 1})
+	dependencies.assertCounts(t, counts{profile: 1, lookup: 1, id: 3, store: 1})
 }
 
 func TestCreateReplayAvoidsMaterializationDependencies(t *testing.T) {
@@ -130,7 +126,7 @@ func TestCreateReplayAvoidsMaterializationDependencies(t *testing.T) {
 	want := CreateResult{RunID: uuid.MustParse("018f0000-0000-7000-8000-000000777777"), Replayed: true}
 	dependencies.store.lookupResult = want
 	dependencies.store.lookupFound = true
-	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 	got, err := service.Create(context.Background(), validCommand())
 	if err != nil {
 		t.Fatalf("Create() replay error = %v", err)
@@ -144,7 +140,7 @@ func TestCreateReplayAvoidsMaterializationDependencies(t *testing.T) {
 func TestCreateMapsStoreConflict(t *testing.T) {
 	dependencies := newSpies()
 	dependencies.store.err = ErrIdempotencyConflict
-	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds, dependencies.clock)
+	service := NewService(dependencies.resolver, dependencies.store, dependencies.ids, dependencies.seeds)
 	_, err := service.Create(context.Background(), validCommand())
 	var typed *Error
 	if !errors.As(err, &typed) || typed.Kind() != ErrorIdempotencyConflict || !errors.Is(err, ErrIdempotencyConflict) {
@@ -161,7 +157,6 @@ func validCommand() CreateCommand {
 type counts struct {
 	profile int
 	lookup  int
-	clock   int
 	seed    int
 	id      int
 	store   int
@@ -172,7 +167,6 @@ type spies struct {
 	store    *spyStore
 	ids      *spyIDs
 	seeds    *spySeeds
-	clock    *spyClock
 }
 
 func newSpies() *spies {
@@ -186,7 +180,6 @@ func newSpies() *spies {
 		store:    &spyStore{counter: counter},
 		ids:      &spyIDs{counter: counter},
 		seeds:    &spySeeds{counter: counter, seed: seed},
-		clock:    &spyClock{counter: counter, now: time.Date(2026, 8, 11, 12, 0, 0, 0, time.UTC)},
 	}
 }
 
@@ -248,14 +241,4 @@ type spySeeds struct {
 func (s *spySeeds) NewSeed() (domain.SeedRoot, error) {
 	s.counter.seed++
 	return s.seed, nil
-}
-
-type spyClock struct {
-	counter *counts
-	now     time.Time
-}
-
-func (s *spyClock) Now() time.Time {
-	s.counter.clock++
-	return s.now
 }

@@ -83,7 +83,7 @@ func (s *FinalizationStore) Acquire(ctx context.Context, workerID string, policy
 		return appfinal.Lease{}, false, nil
 	}
 	if err != nil || token <= 0 {
-		return appfinal.Lease{}, false, appfinal.ErrStorage
+		return appfinal.Lease{}, false, storageFailure(appfinal.ErrStorage, err)
 	}
 	lease.Token = uint64(token)
 	if recoveryToken < 0 {
@@ -102,7 +102,7 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return appfinal.Snapshot{}, appfinal.ErrStorage
+		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var snapshot appfinal.Snapshot
@@ -120,11 +120,11 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 		return appfinal.Snapshot{}, appfinal.ErrLeaseLost
 	}
 	if err != nil {
-		return appfinal.Snapshot{}, appfinal.ErrStorage
+		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	var databaseNow time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
-		return appfinal.Snapshot{}, appfinal.ErrStorage
+		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	if snapshot.Status != domain.RunAggregating || worker == nil || *worker != lease.WorkerID || token != int64(lease.Token) || attempt != lease.Attempt ||
 		recoveryToken != int64(lease.RecoveryToken) || expiry == nil || !expiry.After(databaseNow) || len(seed) != 32 || len(manifest) != 32 {
@@ -137,7 +137,7 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 		FROM run_items WHERE run_id=$1 ORDER BY ordinal
 	`, lease.RunID)
 	if err != nil {
-		return appfinal.Snapshot{}, appfinal.ErrStorage
+		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	for rows.Next() {
 		var item appfinal.Item
@@ -146,7 +146,7 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 		var stage, code *string
 		if err := rows.Scan(&item.ID, &item.RunID, &ordinal, &sample, &seedBytes, &item.Status, &stage, &code); err != nil {
 			rows.Close()
-			return appfinal.Snapshot{}, appfinal.ErrStorage
+			return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 		}
 		if ordinal < 0 || sample < 0 || len(seedBytes) != 32 {
 			rows.Close()
@@ -159,7 +159,7 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return appfinal.Snapshot{}, appfinal.ErrStorage
+		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	rows.Close()
 	for index := range snapshot.Items {
@@ -168,7 +168,7 @@ func (s *FinalizationStore) LoadSnapshot(ctx context.Context, lease appfinal.Lea
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return appfinal.Snapshot{}, appfinal.ErrStorage
+		return appfinal.Snapshot{}, storageFailure(appfinal.ErrStorage, err)
 	}
 	return snapshot, nil
 }
@@ -179,7 +179,7 @@ func (s *FinalizationStore) loadItemSnapshot(ctx context.Context, tx pgx.Tx, ite
 		FROM tasks WHERE run_item_id=$1 ORDER BY kind
 	`, item.ID)
 	if err != nil {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	for rows.Next() {
 		var task appfinal.Task
@@ -187,7 +187,7 @@ func (s *FinalizationStore) loadItemSnapshot(ctx context.Context, tx pgx.Tx, ite
 		var stage, code *string
 		if err := rows.Scan(&task.ID, &task.Kind, &task.RunID, &task.RunItemID, &task.DialogueID, &task.Status, &task.Attempt, &digest, &stage, &code); err != nil {
 			rows.Close()
-			return appfinal.ErrStorage
+			return storageFailure(appfinal.ErrStorage, err)
 		}
 		if len(digest) != 32 {
 			rows.Close()
@@ -207,7 +207,7 @@ func (s *FinalizationStore) loadItemSnapshot(ctx context.Context, tx pgx.Tx, ite
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	rows.Close()
 	var dialogue appfinal.Dialogue
@@ -221,7 +221,7 @@ func (s *FinalizationStore) loadItemSnapshot(ctx context.Context, tx pgx.Tx, ite
 		copy(dialogue.TranscriptDigest[:], transcriptDigest)
 		item.Dialogue = &dialogue
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	var evaluation appfinal.Evaluation
 	var responseDigest []byte
@@ -234,7 +234,7 @@ func (s *FinalizationStore) loadItemSnapshot(ctx context.Context, tx pgx.Tx, ite
 		copy(evaluation.ResponseDigest[:], responseDigest)
 		item.Evaluation = &evaluation
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	return nil
 }
@@ -245,7 +245,7 @@ func (s *FinalizationStore) CommitResult(ctx context.Context, lease appfinal.Lea
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var status domain.RunStatus
@@ -259,12 +259,12 @@ func (s *FinalizationStore) CommitResult(ctx context.Context, lease appfinal.Lea
 		return appfinal.ErrIntegrityConflict
 	}
 	if err != nil {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	if status.IsTerminal() {
 		applied, readErr := s.resultApplied(ctx, tx, result)
 		if readErr != nil {
-			return appfinal.ErrStorage
+			return storageFailure(appfinal.ErrStorage, readErr)
 		}
 		if applied {
 			return nil
@@ -273,7 +273,7 @@ func (s *FinalizationStore) CommitResult(ctx context.Context, lease appfinal.Lea
 	}
 	var databaseNow time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	if status != domain.RunAggregating || worker == nil || *worker != lease.WorkerID || token != int64(lease.Token) || attempt != lease.Attempt || recoveryToken != int64(lease.RecoveryToken) || expiry == nil || !expiry.After(databaseNow) {
 		return appfinal.ErrLeaseLost
@@ -314,7 +314,7 @@ func (s *FinalizationStore) CommitResult(ctx context.Context, lease appfinal.Lea
 				}
 			}
 		}
-		return appfinal.ErrCommitIndeterminate
+		return storageFailure(appfinal.ErrCommitIndeterminate, err)
 	}
 	return nil
 }
@@ -341,7 +341,7 @@ func (s *FinalizationStore) ScheduleRetry(ctx context.Context, lease appfinal.Le
 			AND finalization_attempts=$4 AND finalization_recovery_token=$6 AND finalization_lease_expires_at>clock_timestamp()
 	`, lease.RunID, lease.WorkerID, int64(lease.Token), lease.Attempt, delay.Microseconds(), int64(lease.RecoveryToken))
 	if err != nil {
-		return appfinal.ErrStorage
+		return storageFailure(appfinal.ErrStorage, err)
 	}
 	if command.RowsAffected() != 1 {
 		return appfinal.ErrLeaseLost
@@ -405,5 +405,5 @@ func classifyFinalizationWrite(err error) error {
 	if errors.As(err, &pgErr) && len(pgErr.Code) >= 2 && pgErr.Code[:2] == "23" {
 		return appfinal.ErrIntegrityConflict
 	}
-	return appfinal.ErrStorage
+	return storageFailure(appfinal.ErrStorage, err)
 }

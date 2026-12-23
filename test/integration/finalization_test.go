@@ -7,7 +7,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	appfinal "github.com/DaleCoopTP/orchestration-core/internal/application/finalization"
 	appjudge "github.com/DaleCoopTP/orchestration-core/internal/application/judge"
@@ -313,12 +312,12 @@ func makeFinalizationDue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 
 func prepareCompletedFinalizationRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name, verdict string) uuid.UUID {
 	t.Helper()
-	lease, now := prepareJudgeLease(t, ctx, pool, "final-"+name, 3)
+	lease := prepareJudgeLease(t, ctx, pool, "final-"+name, 3)
 	score := 100
 	if verdict == "fail" {
 		score = 0
 	}
-	service := appjudge.NewService(pgstore.NewJudgeStore(pool), pgstore.NewJudgeStore(pool), integrationJudge{verdict: verdict, score: score}, judgeIDSource{uuid.New()}, judgeTestClock{now.Add(time.Second)})
+	service := appjudge.NewService(pgstore.NewJudgeStore(pool), pgstore.NewJudgeStore(pool), integrationJudge{verdict: verdict, score: score}, judgeIDSource{uuid.New()})
 	if err := service.Handle(ctx, lease); err != nil {
 		t.Fatal(err)
 	}
@@ -329,11 +328,11 @@ func prepareCompletedFinalizationRun(t *testing.T, ctx context.Context, pool *pg
 
 func prepareTechnicalFinalizationRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
-	lease, now := prepareDialogueLease(t, ctx, pool, "final-technical")
+	lease := prepareDialogueLease(t, ctx, pool, "final-technical")
 	safe, _ := domain.NewSafeFailure(domain.FailureStageDialogue, "invalid_response")
 	failure, _ := recovery.NewHandlerFailure(recovery.Permanent, safe)
 	recoveryStore, _ := pgstore.NewTaskRecovery(pool, recovery.DefaultPolicy(), recovery.NoJitter{})
-	if _, err := recoveryStore.ResolveFailure(ctx, recovery.FailureRequest{Lease: lease, Now: now.Add(time.Second), Failure: failure}); err != nil {
+	if _, err := recoveryStore.ResolveFailure(ctx, recovery.FailureRequest{Lease: lease, Failure: failure}); err != nil {
 		t.Fatal(err)
 	}
 	repairFinalizationReproducibility(t, ctx, pool, lease.RunID)

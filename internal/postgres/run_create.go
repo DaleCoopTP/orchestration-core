@@ -49,13 +49,12 @@ func (c *RunCreator) CreateGraph(ctx context.Context, graph runapp.Graph) (resul
 		INSERT INTO runs (
 			id, status, idempotency_key, request_hash, profile_key, profile_version,
 			profile_snapshot, seed_root, manifest_hash, next_finalization_at
-		) VALUES ($1, 'running', $2, $3, $4, $5, $6, $7, $8, $9)
+		) VALUES ($1, 'running', $2, $3, $4, $5, $6, $7, $8, transaction_timestamp())
 		ON CONFLICT (idempotency_key) DO NOTHING
 		RETURNING id
 	`,
 		graph.RunID, graph.IdempotencyKey, graph.RequestHash[:], graph.ProfileIdentity.Key,
 		graph.ProfileIdentity.Version, graph.ProfileSnapshot, graph.SeedRoot[:], graph.ManifestHash[:],
-		graph.NextFinalization,
 	).Scan(&insertedID)
 	if err != nil && err != pgx.ErrNoRows {
 		return runapp.CreateResult{}, fmt.Errorf("insert run: %w", err)
@@ -90,8 +89,8 @@ func (c *RunCreator) CreateGraph(ctx context.Context, graph runapp.Graph) (resul
 			INSERT INTO tasks (
 				id, kind, run_id, run_item_id, status, attempts, max_attempts,
 				lease_token, next_attempt_at
-			) VALUES ($1, 'dialogue', $2, $3, 'pending', 0, $4, 0, $5)
-		`, item.TaskID, graph.RunID, item.ItemID, item.MaxAttempts, item.NextAttemptAt); err != nil {
+			) VALUES ($1, 'dialogue', $2, $3, 'pending', 0, $4, 0, transaction_timestamp())
+		`, item.TaskID, graph.RunID, item.ItemID, item.MaxAttempts); err != nil {
 			return runapp.CreateResult{}, fmt.Errorf("insert dialogue task: %w", err)
 		}
 	}
