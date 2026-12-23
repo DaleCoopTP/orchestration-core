@@ -153,3 +153,29 @@ func (r *recordingResolver) ResolveFailure(_ context.Context, request recovery.F
 	r.requests = append(r.requests, request)
 	return recovery.ResolutionRequeued, r.err
 }
+
+func TestRunnerRefillsFreedSlotWithoutWaitingForPoll(t *testing.T) {
+	policy := recovery.DefaultPolicy()
+	policy.PoolSize = 1
+	store := &fakeStore{leases: []queue.Lease{testLease(1), testLease(2), testLease(3)}}
+	tickers := newFakeTickerFactory()
+	handled := make(chan struct{}, 3)
+	runner := newRunnerWith(t, policy, &movingClock{now: time.Unix(1_000, 0)}, tickers, store, fakeResolver{}, newFakeReporter(),
+		HandlerFunc(func(context.Context, queue.Lease) error { handled <- struct{}{}; return nil }))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx) }()
+	poll := <-tickers.created
+	poll.tick <- time.Now()
+	for index := range 3 {
+		select {
+		case <-handled:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("task %d waited for another poll", index+1)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("runner stopped with %v", err)
+	}
+}

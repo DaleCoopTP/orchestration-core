@@ -200,6 +200,10 @@ func (r *Runner) Run(ctx context.Context) error {
 				operationalErr = ErrOperational
 				beginStopping()
 			}
+			// Refill the freed slot at once; polling only discovers new work.
+			if !stopping {
+				fill()
+			}
 		case <-poll.C():
 			if stopping || ctx.Err() != nil {
 				beginStopping()
