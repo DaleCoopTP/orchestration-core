@@ -39,7 +39,7 @@ func run(ctx context.Context, lookup func(string) string) error {
 	if err != nil {
 		return err
 	}
-	registry, err := profiles.NewRegistry(profiles.SyntheticEchoProfile())
+	registry, err := profiles.NewRegistry(profiles.Builtin()...)
 	if err != nil {
 		return errors.New("profile registry is invalid")
 	}
@@ -80,8 +80,10 @@ func ready(ctx context.Context, pool *pgxpool.Pool, registry *profiles.Registry)
 	if registry == nil {
 		return false
 	}
-	if _, err := registry.Resolve(profiles.SyntheticEchoProfile().Identity()); err != nil {
-		return false
+	for _, profile := range profiles.Builtin() {
+		if _, err := registry.Resolve(profile.Identity()); err != nil {
+			return false
+		}
 	}
 	if err := pgstore.Ping(ctx, pool); err != nil {
 		return false
