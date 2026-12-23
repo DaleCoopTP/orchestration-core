@@ -15,7 +15,11 @@ four calls in a row plus one judge call, so it needs about 10 s of model time.
 | `WORKER_DATABASE_MAX_CONNS` | driver default | Connection pool of each worker |
 | `DIALOGUE_WORKERS`, `JUDGE_WORKERS` | 1, 1 | Worker processes |
 | `LATENCY_MIN`, `LATENCY_MAX` | 1s, 3s | Model latency range |
+| `MODELS`, `KILL_MODEL_AFTER` | 1, unset | Model processes; seconds until the first one is killed |
+| `MODEL_RATE_LIMIT` | 0 | Calls per second one model accepts before 429 |
+| `PROBE`, `PROBE_AFTER` | unset, 5s | Dialogues in a small run created after the others, and the pause before it |
 | `BIN_DIR` | built from the tree | Use `api`, `worker` and `migrate` from here, to compare versions |
+| `API_*`, `CLIENT_*`, `JUDGE_*` | unset | Passed to the services, for example `API_MAX_PENDING_TASKS` |
 | `DATABASE_URL` | container | Use an existing empty database |
 | `JSON` | unset | Print the report as JSON |
 | `KEEP_LOGS` | unset | Copy process logs to this directory |
@@ -45,6 +49,19 @@ Instant model, 50 runs of 100 dialogues, which shows the orchestration cost alon
 | --- | --- | --- |
 | Throughput | 241/s | 251/s |
 | Run completion after its last task, p95 | 12.6 s | 0.05 s |
+
+Overload protection, model latency 1–3 s, 2 dialogue workers of 100 slots:
+
+| Scenario | Before | After |
+| --- | --- | --- |
+| 500 dialogues, the model accepts 40 calls/s | 331 dialogues failed | none failed, 7.2/s |
+| The same with `CLIENT_RATE_LIMIT=28`, `JUDGE_RATE_LIMIT=7` | not available | none failed, no 429, 5.2/s |
+| 500 dialogues, one of two models killed after 8 s | not available | none failed, no task retried |
+| 5 dialogues created 5 s after 1000 others | done in 42.1 s | done in 11.8 s |
+
+"Before" is the version with configurable slots but without shared limits and
+fair ranks. Fair sharing has a price: ten equal runs created together now finish
+together, so the median run took 47 s instead of 30 s. Total throughput is the same.
 
 ## Where the limit is
 

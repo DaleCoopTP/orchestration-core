@@ -30,9 +30,13 @@ func handler() http.Handler {
 type options struct {
 	syntheticTestMode      bool
 	latencyMin, latencyMax time.Duration
+	// rateLimit is the calls accepted per second before 429. Zero is unlimited.
+	rateLimit int
 }
 
-func (o options) valid() bool { return o.latencyMin >= 0 && o.latencyMax >= o.latencyMin }
+func (o options) valid() bool {
+	return o.rateLimit >= 0 && o.latencyMin >= 0 && o.latencyMax >= o.latencyMin
+}
 
 // pause imitates model latency, drawn evenly from the configured range.
 func (o options) pause(ctx context.Context) bool {
@@ -53,12 +57,45 @@ func (o options) pause(ctx context.Context) bool {
 	}
 }
 
+// quota counts calls in one-second windows, like a provider limit.
+type quota struct {
+	limit  int
+	mu     sync.Mutex
+	window int64
+	used   int
+}
+
+func (q *quota) allow(now time.Time) bool {
+	if q.limit == 0 {
+		return true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if window := now.Unix(); window != q.window {
+		q.window, q.used = window, 0
+	}
+	q.used++
+	return q.used <= q.limit
+}
+
+func (q *quota) wrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !q.allow(time.Now()) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func newHandler(o options) http.Handler {
+	limit := &quota{limit: o.rateLimit}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/v1/reply", synthetic(o, deterministic.Adapters{}.Reply))
-	mux.HandleFunc("/v1/simulate", synthetic(o, deterministic.Adapters{}.Simulate))
-	mux.HandleFunc("/v1/judge", synthetic(o, deterministic.Adapters{}.Judge))
+	mux.HandleFunc("/v1/reply", limit.wrap(synthetic(o, deterministic.Adapters{}.Reply)))
+	mux.HandleFunc("/v1/simulate", limit.wrap(synthetic(o, deterministic.Adapters{}.Simulate)))
+	mux.HandleFunc("/v1/judge", limit.wrap(synthetic(o, deterministic.Adapters{}.Judge)))
 	if o.syntheticTestMode {
 		provider := &syntheticProvider{attempts: make(map[string]int)}
 		mux.HandleFunc("/v1/test/client", provider.client)
@@ -212,8 +249,9 @@ func main() {
 	syntheticTestMode := flag.Bool("synthetic-test-mode", false, "enable local synthetic test scenarios")
 	latencyMin := flag.Duration("latency-min", 0, "shortest simulated model latency")
 	latencyMax := flag.Duration("latency-max", 0, "longest simulated model latency")
+	rateLimit := flag.Int("rate-limit", 0, "calls per second before answering 429, 0 for unlimited")
 	flag.Parse()
-	handlerOptions := options{syntheticTestMode: *syntheticTestMode, latencyMin: *latencyMin, latencyMax: *latencyMax}
+	handlerOptions := options{syntheticTestMode: *syntheticTestMode, latencyMin: *latencyMin, latencyMax: *latencyMax, rateLimit: *rateLimit}
 	if *shutdown <= 0 || !handlerOptions.valid() {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("process stopped", "process", "dummybot", "outcome", "failed", "safe_code", "configuration_error")
 		os.Exit(1)

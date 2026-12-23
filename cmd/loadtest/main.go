@@ -17,6 +17,7 @@ import (
 
 	pgstore "github.com/DaleCoopTP/orchestration-core/internal/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type settings struct {
@@ -28,6 +29,8 @@ type settings struct {
 	timeout    time.Duration
 	metrics    []string
 	json       bool
+	probe      int
+	probeAfter time.Duration
 }
 
 func main() {
@@ -50,11 +53,13 @@ func parse(args []string) (settings, error) {
 	flags.IntVar(&s.submitters, "submitters", 8, "concurrent create requests")
 	flags.DurationVar(&s.timeout, "timeout", 10*time.Minute, "give up after this long")
 	flags.StringVar(&metrics, "metrics", "", "comma-separated worker /metrics URLs, scraped once at the end")
+	flags.IntVar(&s.probe, "probe", 0, "also create one run of this many dialogues after the others and time it")
+	flags.DurationVar(&s.probeAfter, "probe-after", 5*time.Second, "pause before the probe run")
 	flags.BoolVar(&s.json, "json", false, "print the report as JSON")
 	if err := flags.Parse(args); err != nil {
 		return settings{}, err
 	}
-	if s.runs < 1 || s.samples < 1 || s.samples > 100 || s.submitters < 1 || s.timeout <= 0 || flags.NArg() != 0 {
+	if s.runs < 1 || s.samples < 1 || s.samples > 100 || s.submitters < 1 || s.timeout <= 0 || s.probe < 0 || s.probe > 100 || s.probeAfter < 0 || flags.NArg() != 0 {
 		return settings{}, errors.New("invalid flags")
 	}
 	for _, target := range strings.Split(metrics, ",") {
@@ -83,6 +88,12 @@ func run(ctx context.Context, args []string, lookup func(string) string, out io.
 	if err != nil {
 		return err
 	}
+	var probeSeconds float64
+	if s.probe > 0 {
+		if probeSeconds, err = timeProbe(ctx, pool, s, lookup("API_KEY")); err != nil {
+			return err
+		}
+	}
 	if err := waitTerminal(ctx, pool, runIDs); err != nil {
 		return err
 	}
@@ -90,6 +101,7 @@ func run(ctx context.Context, args []string, lookup func(string) string, out io.
 	if err != nil {
 		return err
 	}
+	result.CreatesRejected, result.ProbeSeconds = client.rejected.Load(), probeSeconds
 	if result.QueueWait, err = scrapeQueueWait(ctx, s.metrics); err != nil {
 		return err
 	}
@@ -99,4 +111,22 @@ func run(ctx context.Context, args []string, lookup func(string) string, out io.
 		return encoder.Encode(result)
 	}
 	return result.print(out)
+}
+
+// timeProbe measures how long a small run takes behind the backlog.
+func timeProbe(ctx context.Context, pool *pgxpool.Pool, s settings, apiKey string) (float64, error) {
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-time.After(s.probeAfter):
+	}
+	ids, err := newSubmitter(s.api, apiKey, s.profile, s.probe).submit(ctx, uuid.NewString(), 1, 1)
+	if err != nil {
+		return 0, err
+	}
+	if err := waitTerminal(ctx, pool, ids); err != nil {
+		return 0, err
+	}
+	probe, err := measure(ctx, pool, ids)
+	return probe.WallSeconds, err
 }
