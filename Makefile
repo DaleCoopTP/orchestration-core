@@ -1,4 +1,4 @@
-.PHONY: format-check build test test-integration vet staticcheck verify verify-integration compose-config compose-build compose-smoke e2e-build test-e2e test-e2e-full verify-e2e
+.PHONY: format-check build test test-integration vet staticcheck verify verify-integration compose-config compose-build compose-smoke e2e-build test-e2e test-e2e-full verify-e2e load-test
 
 GO_FILES := $(shell git ls-files --cached --others --exclude-standard -- '*.go' | while IFS= read -r file; do test -f "$$file" && printf '%s\n' "$$file"; done)
 
@@ -45,3 +45,6 @@ test-e2e-full: e2e-build
 
 verify-e2e: verify compose-config test-e2e
 	E2E_FULL=1 go test -count=1 -tags=e2e ./test/e2e/...
+
+load-test:
+	./test/load/run.sh

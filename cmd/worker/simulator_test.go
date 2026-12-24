@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	appdialogue "github.com/DaleCoopTP/orchestration-core/internal/application/dialogue"
 	"github.com/DaleCoopTP/orchestration-core/internal/config"
@@ -11,7 +12,7 @@ import (
 
 func TestEverySimulatorAdapterModeHasAServedProfile(t *testing.T) {
 	for _, mode := range []string{"deterministic", "http", "replay"} {
-		if _, err := loadAdapters(config.InferenceAdapter{Mode: mode}); err != nil && err.Error() == "inference adapter mode is unsupported" {
+		if _, err := loadAdapters(config.InferenceAdapter{Mode: mode}, time.Second); err != nil && err.Error() == "inference adapter mode is unsupported" {
 			t.Fatalf("worker does not support mode %s", mode)
 		}
 		resolver := appdialogue.StaticSimulatorResolver{Mode: mode, Simulator: deterministic.Adapters{}}

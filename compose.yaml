@@ -98,6 +98,7 @@ services:
     environment:
       DATABASE_URL: *database-url
       WORKER_ID: compose-dialogue
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
       WORKER_POLL_INTERVAL: 250ms
       WORKER_DRAIN_TIMEOUT: 10s
       WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081
@@ -116,6 +117,7 @@ services:
     environment:
       DATABASE_URL: *database-url
       WORKER_ID: compose-judge
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
       WORKER_POLL_INTERVAL: 250ms
       WORKER_DRAIN_TIMEOUT: 10s
       WORKER_ADMIN_LISTEN_ADDR: 0.0.0.0:8081

@@ -32,6 +32,29 @@ func TestWorkerConfigurationIsRoleAwareAndExplicit(t *testing.T) {
 		t.Fatalf("maintenance unexpectedly requires adapter: %v", err)
 	}
 	values["JUDGE_ADAPTER_MODE"] = "deterministic"
+	defaults, err := WorkerFromEnvironment(lookup, "judge")
+	if err != nil || defaults.Concurrency != DefaultWorkerConcurrency || defaults.DatabaseMaxConns != 0 ||
+		defaults.InferenceTimeout != DefaultInferenceTimeout || !defaults.FinalizeOnCompletion {
+		t.Fatalf("defaults = %+v, %v", defaults, err)
+	}
+	for name, invalid := range map[string][]string{
+		"WORKER_CONCURRENCY":            {"0", "-1", "1025", "many"},
+		"WORKER_DATABASE_MAX_CONNS":     {"-1", "1025", "x"},
+		"INFERENCE_TIMEOUT":             {"0s", "-1s", "5"},
+		"WORKER_FINALIZE_ON_COMPLETION": {"maybe"},
+	} {
+		for _, value := range invalid {
+			values[name] = value
+			if _, err := WorkerFromEnvironment(lookup, "judge"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+				t.Fatalf("%s=%q error = %v", name, value, err)
+			}
+		}
+		delete(values, name)
+	}
+	values["WORKER_CONCURRENCY"], values["WORKER_DATABASE_MAX_CONNS"] = "200", "16"
+	if tuned, err := WorkerFromEnvironment(lookup, "judge"); err != nil || tuned.Concurrency != 200 || tuned.DatabaseMaxConns != 16 {
+		t.Fatalf("tuned = %+v, %v", tuned, err)
+	}
 	delete(values, "WORKER_ADMIN_LISTEN_ADDR")
 	if _, err := WorkerFromEnvironment(lookup, "maintenance"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
 		t.Fatalf("missing worker admin address error = %v", err)

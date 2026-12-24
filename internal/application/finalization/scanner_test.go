@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestScannerCancellationStopsTicker(t *testing.T) {
@@ -29,6 +31,9 @@ func TestScannerCancellationStopsTicker(t *testing.T) {
 type scannerStore struct{}
 
 func (*scannerStore) Acquire(context.Context, string, Policy) (Lease, bool, error) {
+	return Lease{}, false, nil
+}
+func (*scannerStore) AcquireRun(context.Context, uuid.UUID, string, Policy) (Lease, bool, error) {
 	return Lease{}, false, nil
 }
 func (*scannerStore) LoadSnapshot(context.Context, Lease) (Snapshot, error) {

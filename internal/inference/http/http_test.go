@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	stdhttp "net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,5 +129,35 @@ func TestOversizedRequestDoesNotCallTransport(t *testing.T) {
 	_, err = a.Reply(context.Background(), q)
 	if !errors.Is(err, inference.ErrInvalidRequest) || called {
 		t.Fatalf("%v called=%v", err, called)
+	}
+}
+
+func TestConcurrentCallsReuseConnections(t *testing.T) {
+	const parallel = 32
+	var opened atomic.Int64
+	server := httptest.NewUnstartedServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, _ *stdhttp.Request) {
+		time.Sleep(20 * time.Millisecond)
+		w.WriteHeader(stdhttp.StatusServiceUnavailable)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state stdhttp.ConnState) {
+		if state == stdhttp.StateNew {
+			opened.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+	a, err := adapter.New(adapter.Config{Endpoint: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		var group sync.WaitGroup
+		for range parallel {
+			group.Go(func() { _, _ = a.Reply(context.Background(), request()) })
+		}
+		group.Wait()
+	}
+	if got := opened.Load(); got > 2*parallel {
+		t.Fatalf("connections for %d parallel calls over 5 rounds = %d", parallel, got)
 	}
 }

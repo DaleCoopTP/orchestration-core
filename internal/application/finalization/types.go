@@ -121,6 +121,7 @@ type Result struct {
 
 type Store interface {
 	Acquire(context.Context, string, Policy) (Lease, bool, error)
+	AcquireRun(context.Context, uuid.UUID, string, Policy) (Lease, bool, error)
 	LoadSnapshot(context.Context, Lease) (Snapshot, error)
 	CommitResult(context.Context, Lease, Result) error
 	ScheduleRetry(context.Context, Lease, time.Duration) error

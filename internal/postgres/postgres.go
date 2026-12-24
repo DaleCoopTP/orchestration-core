@@ -28,6 +28,12 @@ var (
 )
 
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	return OpenPool(ctx, databaseURL, 0)
+}
+
+// OpenPool is Open with a cap on connections. Zero keeps the cap from
+// databaseURL or the driver default.
+func OpenPool(ctx context.Context, databaseURL string, maxConns int) (*pgxpool.Pool, error) {
 	if strings.TrimSpace(databaseURL) == "" {
 		return nil, ErrDatabaseURLRequired
 	}
@@ -35,6 +41,10 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", ErrDatabaseConfig)
+	}
+
+	if maxConns > 0 {
+		config.MaxConns = int32(maxConns)
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)

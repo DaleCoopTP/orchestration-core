@@ -16,6 +16,10 @@ import (
 )
 
 const DefaultTimeout = 5 * time.Second
+
+// maxIdleConnections matches the largest accepted worker concurrency.
+const maxIdleConnections = 1024
+
 const DefaultBodyLimit int64 = 64 << 10
 
 type Config struct {
@@ -36,6 +40,15 @@ func (c Config) validate() error {
 
 type Adapter struct{ config Config }
 
+// newTransport keeps one idle connection per concurrent call. The default of two
+// per host would open a new connection for almost every call of a busy worker.
+func newTransport() http.RoundTripper {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 0
+	transport.MaxIdleConnsPerHost = maxIdleConnections
+	return transport
+}
+
 func New(config Config) (Adapter, error) {
 	if config.Timeout == 0 {
 		config.Timeout = DefaultTimeout
@@ -44,7 +57,7 @@ func New(config Config) (Adapter, error) {
 		config.BodyLimit = DefaultBodyLimit
 	}
 	if config.Client == nil {
-		config.Client = http.DefaultClient
+		config.Client = &http.Client{Transport: newTransport()}
 	}
 	if err := config.validate(); err != nil {
 		return Adapter{}, err

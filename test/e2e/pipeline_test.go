@@ -66,6 +66,17 @@ func TestStagedProductionRoleHandoffs(t *testing.T) {
 	}
 }
 
+func TestLastJudgeCompletesRunWithoutMaintenance(t *testing.T) {
+	s := newStack(t, "pass", "pass")
+	s.env = append(s.env, "E2E_FINALIZE_ON_COMPLETION=true")
+	s.start("postgres", "migrate", "api", "dummybot", "worker-dialogue", "worker-judge")
+	runID := s.createRun()
+	s.wait("completion by the judge worker", 15*time.Second, func() (bool, error) {
+		return s.status(runID).Status == domain.RunCompleted, nil
+	})
+	assertPassResult(t, s.result(runID), runID)
+}
+
 func TestDomainFailIsCompletedBusinessOutcome(t *testing.T) {
 	s := newStack(t, "pass", "fail")
 	startProductionStack(s)

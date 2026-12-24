@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func openReadyDatabase(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	pool, err := pgstore.Open(ctx, databaseURL)
+func openReadyDatabase(ctx context.Context, databaseURL string, maxConns int) (*pgxpool.Pool, error) {
+	pool, err := pgstore.OpenPool(ctx, databaseURL, maxConns)
 	if err != nil {
 		return nil, errors.New("database connection is unavailable")
 	}

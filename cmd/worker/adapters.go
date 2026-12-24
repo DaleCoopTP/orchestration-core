@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"time"
 
 	"github.com/DaleCoopTP/orchestration-core/internal/config"
 	"github.com/DaleCoopTP/orchestration-core/internal/inference"
@@ -17,12 +18,12 @@ type inferenceAdapters interface {
 	inference.Judge
 }
 
-func loadAdapters(adapterConfig config.InferenceAdapter) (inferenceAdapters, error) {
+func loadAdapters(adapterConfig config.InferenceAdapter, timeout time.Duration) (inferenceAdapters, error) {
 	switch adapterConfig.Mode {
 	case "deterministic":
 		return deterministic.Adapters{}, nil
 	case "http":
-		adapter, err := inferhttp.New(inferhttp.Config{Endpoint: adapterConfig.Endpoint, Credential: adapterConfig.Credential})
+		adapter, err := inferhttp.New(inferhttp.Config{Endpoint: adapterConfig.Endpoint, Credential: adapterConfig.Credential, Timeout: timeout})
 		if err != nil {
 			return nil, errors.New("inference adapter configuration is invalid")
 		}
