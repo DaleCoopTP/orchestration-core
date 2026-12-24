@@ -1,4 +1,4 @@
-.PHONY: format-check build test test-integration vet staticcheck verify verify-integration compose-config compose-build compose-smoke e2e-build test-e2e test-e2e-full verify-e2e load-test
+.PHONY: format-check build test test-integration vet staticcheck verify verify-integration compose-config compose-build compose-smoke compose-failover e2e-build test-e2e test-e2e-full verify-e2e load-test
 
 GO_FILES := $(shell git ls-files --cached --others --exclude-standard -- '*.go' | while IFS= read -r file; do test -f "$$file" && printf '%s\n' "$$file"; done)
 
@@ -26,6 +26,7 @@ verify-integration: verify test-integration
 
 compose-config:
 	docker compose config --quiet
+	docker compose -f compose.yaml -f compose.scale.yaml config --quiet
 	go test -tags=compose ./test/compose
 
 compose-build: compose-config
@@ -33,6 +34,9 @@ compose-build: compose-config
 
 compose-smoke:
 	./test/compose/smoke.sh
+
+compose-failover:
+	./test/compose/failover.sh
 
 e2e-build:
 	docker compose -f compose.yaml -f test/e2e/compose.e2e.yaml build

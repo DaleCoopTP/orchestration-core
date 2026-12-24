@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,7 +22,11 @@ type submitter struct {
 	apiKey string
 	body   []byte
 	client *http.Client
+	// rejected counts 429 answers; each is retried after Retry-After.
+	rejected atomic.Int64
 }
+
+var errRejected = errors.New("run queue is full")
 
 func newSubmitter(api, apiKey, profile string, samples int) *submitter {
 	body, _ := json.Marshal(map[string]any{
@@ -58,17 +64,33 @@ func (s *submitter) submit(ctx context.Context, batch string, count, workers int
 	return ids, errors.Join(failures...)
 }
 
+// create retries while the queue is full, as a well-behaved client would.
 func (s *submitter) create(ctx context.Context, key string) (uuid.UUID, error) {
+	for {
+		id, pause, err := s.post(ctx, key)
+		if !errors.Is(err, errRejected) {
+			return id, err
+		}
+		s.rejected.Add(1)
+		select {
+		case <-ctx.Done():
+			return uuid.Nil, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
+}
+
+func (s *submitter) post(ctx context.Context, key string) (uuid.UUID, time.Duration, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(s.body))
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, 0, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-API-Key", s.apiKey)
 	request.Header.Set("Idempotency-Key", key)
 	response, err := s.client.Do(request)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, 0, err
 	}
 	defer response.Body.Close()
 	var created struct {
@@ -76,13 +98,20 @@ func (s *submitter) create(ctx context.Context, key string) (uuid.UUID, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, 0, err
+	}
+	if response.StatusCode == http.StatusTooManyRequests {
+		seconds, err := strconv.Atoi(response.Header.Get("Retry-After"))
+		if err != nil || seconds < 1 {
+			return uuid.Nil, 0, errors.New("create run: status 429 without a usable Retry-After")
+		}
+		return uuid.Nil, time.Duration(seconds) * time.Second, errRejected
 	}
 	if response.StatusCode != http.StatusAccepted && response.StatusCode != http.StatusOK {
-		return uuid.Nil, fmt.Errorf("create run: status %d", response.StatusCode)
+		return uuid.Nil, 0, fmt.Errorf("create run: status %d", response.StatusCode)
 	}
 	if err := json.Unmarshal(data, &created); err != nil || created.ID == uuid.Nil {
-		return uuid.Nil, errors.New("create run: unexpected response")
+		return uuid.Nil, 0, errors.New("create run: unexpected response")
 	}
-	return created.ID, nil
+	return created.ID, 0, nil
 }

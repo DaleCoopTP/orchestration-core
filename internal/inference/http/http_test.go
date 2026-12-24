@@ -29,7 +29,7 @@ func TestRoundTripAndStrictTransport(t *testing.T) {
 		fmt.Fprint(w, `{"protocol":"inference/v1","identity":{"run_id":"r","item_id":"i","dialogue_id":"d","turn":1},"message":"ok"}`)
 	}))
 	defer server.Close()
-	a, err := adapter.New(adapter.Config{Endpoint: server.URL, Credential: "token"})
+	a, err := adapter.New(adapter.Config{Endpoints: []string{server.URL}, Credential: "token"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestRemoteErrorsDoNotLeak(t *testing.T) {
 	secret := "credential-value"
 	server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) { w.WriteHeader(500); fmt.Fprint(w, secret) }))
 	defer server.Close()
-	a, _ := adapter.New(adapter.Config{Endpoint: server.URL, Credential: secret})
+	a, _ := adapter.New(adapter.Config{Endpoints: []string{server.URL}, Credential: secret})
 	_, err := a.Reply(context.Background(), request())
 	if !errors.Is(err, inference.ErrRemoteFailure) || err.Error() != inference.ErrRemoteFailure.Error() {
 		t.Fatalf("%v", err)
@@ -61,7 +61,7 @@ func TestRemoteStatusClassification(t *testing.T) {
 		{stdhttp.StatusServiceUnavailable, inference.ErrRemoteFailure},
 	} {
 		server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, _ *stdhttp.Request) { w.WriteHeader(test.status) }))
-		adapter, _ := adapter.New(adapter.Config{Endpoint: server.URL})
+		adapter, _ := adapter.New(adapter.Config{Endpoints: []string{server.URL}, MaxWait: time.Millisecond})
 		_, err := adapter.Reply(context.Background(), request())
 		server.Close()
 		if !errors.Is(err, test.want) {
@@ -72,7 +72,7 @@ func TestRemoteStatusClassification(t *testing.T) {
 func TestInvalidAndOversizeResponse(t *testing.T) {
 	server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) { fmt.Fprint(w, `{"unknown":true}`) }))
 	defer server.Close()
-	a, _ := adapter.New(adapter.Config{Endpoint: server.URL})
+	a, _ := adapter.New(adapter.Config{Endpoints: []string{server.URL}})
 	_, err := a.Reply(context.Background(), request())
 	if !errors.Is(err, inference.ErrInvalidRemote) {
 		t.Fatalf("%v", err)
@@ -80,7 +80,7 @@ func TestInvalidAndOversizeResponse(t *testing.T) {
 	server.Config.Handler = stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		fmt.Fprint(w, "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")
 	})
-	a, _ = adapter.New(adapter.Config{Endpoint: server.URL, BodyLimit: 1024})
+	a, _ = adapter.New(adapter.Config{Endpoints: []string{server.URL}, BodyLimit: 1024})
 	_, err = a.Reply(context.Background(), request())
 	if !errors.Is(err, inference.ErrResponseTooLarge) {
 		t.Fatalf("%v", err)
@@ -89,7 +89,7 @@ func TestInvalidAndOversizeResponse(t *testing.T) {
 func TestTimeout(t *testing.T) {
 	release := make(chan struct{})
 	server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) { <-release }))
-	a, _ := adapter.New(adapter.Config{Endpoint: server.URL, Timeout: time.Millisecond})
+	a, _ := adapter.New(adapter.Config{Endpoints: []string{server.URL}, Timeout: time.Millisecond})
 	_, err := a.Reply(context.Background(), request())
 	close(release)
 	server.Close()
@@ -103,7 +103,7 @@ func TestRejectedJudgeResponseIsZero(t *testing.T) {
 		fmt.Fprint(w, `{"protocol":"inference/v1","identity":{"run_id":"r","item_id":"i","dialogue_id":"other","turn":0},"verdict":{"code":"unsafe","score":100}}`)
 	}))
 	defer server.Close()
-	a, _ := adapter.New(adapter.Config{Endpoint: server.URL})
+	a, _ := adapter.New(adapter.Config{Endpoints: []string{server.URL}})
 	q := inference.JudgeRequest{Protocol: inference.ProtocolV1, Identity: inference.Identity{RunID: "r", ItemID: "i", DialogueID: "dialogue"}, Criterion: "trusted", ResponseProtocol: "response/v1", ScoringProtocol: "scoring/v1", Transcript: []string{"untrusted"}}
 	got, err := a.Judge(context.Background(), q)
 	if !errors.Is(err, inference.ErrIdentityMismatch) || got != (inference.JudgeResponse{}) {
@@ -117,7 +117,7 @@ func (f roundTripper) RoundTrip(r *stdhttp.Request) (*stdhttp.Response, error) {
 
 func TestOversizedRequestDoesNotCallTransport(t *testing.T) {
 	called := false
-	a, err := adapter.New(adapter.Config{Endpoint: "http://adapter.test", Client: &stdhttp.Client{Transport: roundTripper(func(*stdhttp.Request) (*stdhttp.Response, error) { called = true; return nil, errors.New("unexpected") })}})
+	a, err := adapter.New(adapter.Config{Endpoints: []string{"http://adapter.test"}, Client: &stdhttp.Client{Transport: roundTripper(func(*stdhttp.Request) (*stdhttp.Response, error) { called = true; return nil, errors.New("unexpected") })}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestConcurrentCallsReuseConnections(t *testing.T) {
 	var opened atomic.Int64
 	server := httptest.NewUnstartedServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, _ *stdhttp.Request) {
 		time.Sleep(20 * time.Millisecond)
-		w.WriteHeader(stdhttp.StatusServiceUnavailable)
+		w.WriteHeader(stdhttp.StatusBadRequest)
 	}))
 	server.Config.ConnState = func(_ net.Conn, state stdhttp.ConnState) {
 		if state == stdhttp.StateNew {
@@ -146,7 +146,7 @@ func TestConcurrentCallsReuseConnections(t *testing.T) {
 	}
 	server.Start()
 	defer server.Close()
-	a, err := adapter.New(adapter.Config{Endpoint: server.URL})
+	a, err := adapter.New(adapter.Config{Endpoints: []string{server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}

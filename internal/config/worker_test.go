@@ -51,6 +51,23 @@ func TestWorkerConfigurationIsRoleAwareAndExplicit(t *testing.T) {
 		}
 		delete(values, name)
 	}
+	values["JUDGE_ADAPTER_MODE"] = "http"
+	values["JUDGE_ENDPOINT"], values["JUDGE_RATE_LIMIT"] = "http://a.example/judge, http://b.example/judge", "12.5"
+	if judge, err := WorkerFromEnvironment(lookup, "judge"); err != nil || len(judge.Judge.Endpoints) != 2 ||
+		judge.Judge.Endpoints[1] != "http://b.example/judge" || judge.Judge.RateLimit != 12.5 {
+		t.Fatalf("judge adapter = %+v, %v", judge.Judge, err)
+	}
+	for _, rate := range []string{"0", "-1", "NaN", "Inf", "fast"} {
+		values["JUDGE_RATE_LIMIT"] = rate
+		if _, err := WorkerFromEnvironment(lookup, "judge"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+			t.Fatalf("rate limit %q error = %v", rate, err)
+		}
+	}
+	values["JUDGE_RATE_LIMIT"], values["JUDGE_ENDPOINT"] = "", "http://a.example/judge,"
+	if _, err := WorkerFromEnvironment(lookup, "judge"); !errors.Is(err, ErrInvalidWorkerConfiguration) {
+		t.Fatalf("empty endpoint error = %v", err)
+	}
+	values["JUDGE_ADAPTER_MODE"], values["JUDGE_ENDPOINT"] = "deterministic", ""
 	values["WORKER_CONCURRENCY"], values["WORKER_DATABASE_MAX_CONNS"] = "200", "16"
 	if tuned, err := WorkerFromEnvironment(lookup, "judge"); err != nil || tuned.Concurrency != 200 || tuned.DatabaseMaxConns != 16 {
 		t.Fatalf("tuned = %+v, %v", tuned, err)

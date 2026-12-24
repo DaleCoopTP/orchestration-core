@@ -78,7 +78,20 @@ func (c *RunCreator) CreateGraph(ctx context.Context, graph runapp.Graph) (resul
 		return runapp.CreateResult{RunID: existingID, Replayed: true}, nil
 	}
 
-	for _, item := range graph.Items {
+	// The run joins the queue at the rank served now. Without pending work any
+	// starting rank is fair, so zero does.
+	var startRank int64
+	if err = tx.QueryRow(ctx, `
+		SELECT COALESCE((
+			SELECT fair_rank FROM tasks
+			WHERE kind = 'dialogue' AND status = 'pending'
+			ORDER BY fair_rank, created_at, id
+			LIMIT 1
+		), 0)
+	`).Scan(&startRank); err != nil {
+		return runapp.CreateResult{}, fmt.Errorf("read queue rank: %w", err)
+	}
+	for index, item := range graph.Items {
 		if _, err = tx.Exec(ctx, `
 			INSERT INTO run_items (id, run_id, ordinal, sample_index, item_seed, status)
 			VALUES ($1, $2, $3, $4, $5, 'pending')
@@ -88,9 +101,9 @@ func (c *RunCreator) CreateGraph(ctx context.Context, graph runapp.Graph) (resul
 		if _, err = tx.Exec(ctx, `
 			INSERT INTO tasks (
 				id, kind, run_id, run_item_id, status, attempts, max_attempts,
-				lease_token, next_attempt_at
-			) VALUES ($1, 'dialogue', $2, $3, 'pending', 0, $4, 0, transaction_timestamp())
-		`, item.TaskID, graph.RunID, item.ItemID, item.MaxAttempts); err != nil {
+				lease_token, next_attempt_at, fair_rank
+			) VALUES ($1, 'dialogue', $2, $3, 'pending', 0, $4, 0, transaction_timestamp(), $5)
+		`, item.TaskID, graph.RunID, item.ItemID, item.MaxAttempts, startRank+int64(index)); err != nil {
 			return runapp.CreateResult{}, fmt.Errorf("insert dialogue task: %w", err)
 		}
 	}
@@ -98,4 +111,17 @@ func (c *RunCreator) CreateGraph(ctx context.Context, graph runapp.Graph) (resul
 		return runapp.CreateResult{}, fmt.Errorf("commit create run transaction: %w", err)
 	}
 	return runapp.CreateResult{RunID: graph.RunID}, nil
+}
+
+// PendingTasks counts tasks waiting for a worker and stops at limit, so the cost
+// does not grow with the backlog.
+func (c *RunCreator) PendingTasks(ctx context.Context, limit int) (int, error) {
+	var count int
+	err := c.pool.QueryRow(ctx, `
+		SELECT count(*) FROM (SELECT 1 FROM tasks WHERE status = 'pending' LIMIT $1) AS pending
+	`, limit).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count pending tasks: %w", err)
+	}
+	return count, nil
 }

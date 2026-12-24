@@ -1,0 +1,30 @@
+# Several API replicas behind Nginx:
+#   docker compose -f compose.yaml -f compose.scale.yaml up --build --wait
+services:
+  api:
+    # Replicas cannot share a host port; clients go through the balancer.
+    ports: !reset []
+    deploy:
+      replicas: ${API_REPLICAS:-3}
+
+  balancer:
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx:uid=101,gid=101
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/balancer/healthz"]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+      start_period: 2s

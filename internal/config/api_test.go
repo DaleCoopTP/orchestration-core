@@ -17,7 +17,7 @@ func TestAPIFromEnvironmentRequiresSafeCompleteConfiguration(t *testing.T) {
 		t.Fatalf("APIFromEnvironment() error = %v", err)
 	}
 	for name, value := range map[string]string{
-		"DATABASE_URL": "", "API_KEY": "short", "API_LISTEN_ADDR": "bad-address", "ADMIN_LISTEN_ADDR": "127.0.0.1:8080",
+		"DATABASE_URL": "", "API_KEY": "short", "API_LISTEN_ADDR": "bad-address", "ADMIN_LISTEN_ADDR": "127.0.0.1:8080", "API_MAX_PENDING_TASKS": "-1",
 	} {
 		original := values[name]
 		values[name] = value

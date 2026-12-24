@@ -48,6 +48,24 @@ orchestration_core_worker_queue_wait_seconds_count{role="judge",task_kind="judge
 	}
 }
 
+func TestSubmitWaitsWhileTheQueueIsFull(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"id":"` + uuid.NewString() + `"}`))
+	}))
+	defer server.Close()
+	client := newSubmitter(server.URL, "key", "synthetic-echo", 1)
+	if _, err := client.submit(context.Background(), "batch", 1, 1); err != nil || client.rejected.Load() != 1 {
+		t.Fatalf("rejected = %d, %v", client.rejected.Load(), err)
+	}
+}
+
 func TestSubmitCreatesEveryRunOnceAndReportsRejection(t *testing.T) {
 	var calls atomic.Int64
 	status := http.StatusAccepted
@@ -62,7 +80,7 @@ func TestSubmitCreatesEveryRunOnceAndReportsRejection(t *testing.T) {
 	if err != nil || len(ids) != 20 || calls.Load() != 20 {
 		t.Fatalf("submit = %d ids, %d calls, %v", len(ids), calls.Load(), err)
 	}
-	status = http.StatusTooManyRequests
+	status = http.StatusUnprocessableEntity
 	if _, err := client.submit(context.Background(), "batch", 3, 1); err == nil {
 		t.Fatal("rejected submission was accepted")
 	}

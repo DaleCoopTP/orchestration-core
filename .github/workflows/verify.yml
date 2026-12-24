@@ -60,6 +60,8 @@ jobs:
         run: go mod download
       - name: Short deterministic E2E
         run: make test-e2e
+      - name: API replica failover
+        run: make compose-failover
       - name: Clean E2E projects
         if: always()
         run: ./test/e2e/cleanup.sh

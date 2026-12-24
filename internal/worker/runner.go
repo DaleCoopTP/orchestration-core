@@ -325,7 +325,7 @@ func (r *Runner) settle(ctx context.Context, lease queue.Lease, handlerErr error
 		if err != nil {
 			return ErrOperational
 		}
-		request.RetryAfter = delay
+		request.RetryAfter = max(delay, min(failure.RetryAfter(), r.policy.RetryCap))
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, storageTimeout)
 	defer cancel()

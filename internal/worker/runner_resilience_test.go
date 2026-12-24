@@ -223,3 +223,26 @@ func TestAfterFinalRunsOnlyWhenTheItemHasNoMoreWork(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryIsNotScheduledBeforeTheDependencyAllowsIt(t *testing.T) {
+	policy := recovery.DefaultPolicy()
+	safe, _ := domain.NewSafeFailure(domain.FailureStageDialogue, "inference_unavailable")
+	failure, _ := recovery.NewHandlerFailure(recovery.Retryable, safe)
+	for hint, want := range map[time.Duration]time.Duration{
+		0:                    policy.DialogueRetryBase,
+		time.Millisecond:     policy.DialogueRetryBase,
+		90 * time.Second:     90 * time.Second,
+		2 * policy.RetryCap:  policy.RetryCap,
+		-1 * time.Nanosecond: policy.DialogueRetryBase,
+	} {
+		resolver := &recordingResolver{}
+		runner := newRunnerWith(t, policy, &movingClock{now: time.Unix(1_000, 0)}, newFakeTickerFactory(), &fakeStore{}, resolver, newFakeReporter(),
+			HandlerFunc(func(context.Context, queue.Lease) error { return failure.WithRetryAfter(hint) }))
+		if err := runner.runLease(context.Background(), testLease(1), time.Unix(1_000, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolver.requests[0].RetryAfter; got != want {
+			t.Fatalf("retry after a hint of %v = %v, want %v", hint, got, want)
+		}
+	}
+}

@@ -39,6 +39,8 @@ type report struct {
 	DialogueLatency   percentiles            `json:"dialogue_latency"`
 	RunLatency        percentiles            `json:"run_latency"`
 	FinalizationDelay percentiles            `json:"finalization_delay"`
+	CreatesRejected   int64                  `json:"creates_rejected"`
+	ProbeSeconds      float64                `json:"probe_seconds,omitempty"`
 	QueueWait         map[string]percentiles `json:"queue_wait,omitempty"`
 }
 
@@ -189,6 +191,12 @@ func (r report) print(out io.Writer) error {
 	fmt.Fprintf(table, "runs\t%d (%d failed)\n", r.Runs, r.RunsFailed)
 	fmt.Fprintf(table, "dialogues\t%d (%d failed, %d tasks retried)\n", r.Dialogues, r.DialoguesFailed, r.TasksRetried)
 	fmt.Fprintf(table, "wall time\t%.1f s\n", r.WallSeconds)
+	if r.CreatesRejected > 0 {
+		fmt.Fprintf(table, "creates rejected\t%d, each retried\n", r.CreatesRejected)
+	}
+	if r.ProbeSeconds > 0 {
+		fmt.Fprintf(table, "small late run\t%.1f s\n", r.ProbeSeconds)
+	}
 	fmt.Fprintf(table, "throughput\t%.1f dialogues/s\n\n", r.DialoguesPerSec)
 	fmt.Fprintln(table, "seconds\tp50\tp95\tp99")
 	row := func(name string, p percentiles) {

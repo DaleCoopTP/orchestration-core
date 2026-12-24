@@ -153,3 +153,28 @@ func TestLatencyDelaysRepliesAndStopsWithTheRequest(t *testing.T) {
 		t.Fatal("inverted latency range was accepted")
 	}
 }
+
+func TestRateLimitRejectsWithRetryAfter(t *testing.T) {
+	limit := &quota{limit: 2}
+	now := time.Unix(1_000, 0)
+	for call, want := range []bool{true, true, false} {
+		if got := limit.allow(now); got != want {
+			t.Fatalf("call %d allowed = %t, want %t", call+1, got, want)
+		}
+	}
+	if !limit.allow(now.Add(time.Second)) {
+		t.Fatal("quota did not reset in the next second")
+	}
+	h := (&quota{limit: 1, window: time.Now().Add(time.Hour).Unix()}).wrap(func(http.ResponseWriter, *http.Request) {})
+	for range 3 {
+		recorder := httptest.NewRecorder()
+		h(recorder, httptest.NewRequest(http.MethodPost, "/v1/reply", nil))
+		if recorder.Code == http.StatusTooManyRequests {
+			if recorder.Header().Get("Retry-After") == "" {
+				t.Fatal("429 without Retry-After")
+			}
+			return
+		}
+	}
+	t.Fatal("no call was rejected")
+}

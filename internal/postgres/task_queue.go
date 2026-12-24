@@ -36,7 +36,7 @@ func (q *TaskQueue) Claim(ctx context.Context, request queue.ClaimRequest) (queu
 			  AND status = 'pending'
 			  AND next_attempt_at <= (SELECT now FROM clock)
 			  AND attempts < max_attempts
-			ORDER BY next_attempt_at, created_at, id
+			ORDER BY fair_rank, created_at, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)

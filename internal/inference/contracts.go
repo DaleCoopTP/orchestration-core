@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -31,6 +32,14 @@ var (
 	ErrCancelled           = errors.New("inference cancelled")
 	ErrConfiguration       = errors.New("inference configuration error")
 )
+
+// UnavailableError is a remote failure that is worth retrying no sooner than
+// RetryAfter, because every endpoint is throttled or failing.
+type UnavailableError struct{ RetryAfter time.Duration }
+
+func (*UnavailableError) Error() string { return "inference endpoints are unavailable" }
+
+func (*UnavailableError) Unwrap() error { return ErrRemoteFailure }
 
 type Identity struct {
 	RunID      string `json:"run_id"`

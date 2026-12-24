@@ -40,22 +40,31 @@ start() { # name command...
   pids+=($!)
 }
 
-model=$((base_port + 2))
+model_count=${MODELS:-1}
+replies=()
+judgements=()
+for index in $(seq "$model_count"); do
+  model=$((base_port + 1 + index))
+  start "model-$index" "$work/bin/dummybot" "--listen=127.0.0.1:$model" \
+    "--latency-min=${LATENCY_MIN:-1s}" "--latency-max=${LATENCY_MAX:-3s}" "--rate-limit=${MODEL_RATE_LIMIT:-0}"
+  replies+=("http://127.0.0.1:$model/v1/reply")
+  judgements+=("http://127.0.0.1:$model/v1/judge")
+done
+first_model_pid=${pids[0]}
+join() { local IFS=,; echo "$*"; }
 metrics=()
-next_port=$((base_port + 10))
+next_port=$((base_port + 20))
 start_worker() { # role index
   WORKER_ID="load-$1-$2" WORKER_POLL_INTERVAL=250ms WORKER_DRAIN_TIMEOUT=5s \
     WORKER_ADMIN_LISTEN_ADDR="127.0.0.1:$next_port" \
     SIMULATOR_ADAPTER_MODE=deterministic \
-    CLIENT_ADAPTER_MODE=http CLIENT_ENDPOINT="http://127.0.0.1:$model/v1/reply" \
-    JUDGE_ADAPTER_MODE=http JUDGE_ENDPOINT="http://127.0.0.1:$model/v1/judge" \
+    CLIENT_ADAPTER_MODE=http CLIENT_ENDPOINT="$(join "${replies[@]}")" \
+    JUDGE_ADAPTER_MODE=http JUDGE_ENDPOINT="$(join "${judgements[@]}")" \
     start "worker-$1-$2" "$services/worker" "--role=$1"
   metrics+=("http://127.0.0.1:$next_port/metrics")
   next_port=$((next_port + 1))
 }
 
-start model "$work/bin/dummybot" "--listen=127.0.0.1:$model" \
-  "--latency-min=${LATENCY_MIN:-1s}" "--latency-max=${LATENCY_MAX:-3s}"
 API_LISTEN_ADDR="127.0.0.1:$base_port" ADMIN_LISTEN_ADDR="127.0.0.1:$((base_port + 1))" \
   start api "$services/api"
 for index in $(seq "$dialogue_workers"); do start_worker dialogue "$index"; done
@@ -71,6 +80,18 @@ for url in "http://127.0.0.1:$((base_port + 1))/readyz" "${metrics[@]/%metrics/r
   exit 1
 done
 
+if [[ -n ${KILL_MODEL_AFTER:-} ]]; then
+  (sleep "$KILL_MODEL_AFTER" && kill -9 "$first_model_pid") &
+  pids+=($!)
+fi
+
 "$work/bin/loadtest" -api "http://127.0.0.1:$base_port" \
   -runs "${RUNS:-10}" -samples "${SAMPLES:-100}" -timeout "${TIMEOUT:-10m}" \
-  -metrics "$(IFS=,; echo "${metrics[*]}")" ${JSON:+-json}
+  -metrics "$(join "${metrics[@]}")" ${JSON:+-json} \
+  ${PROBE:+-probe "$PROBE"} ${PROBE_AFTER:+-probe-after "$PROBE_AFTER"}
+echo
+curl -fs "${metrics[@]}" | awk '
+  /^orchestration_core_inference_requests_total/ {
+    split($1, part, "\""); calls[part[2] " " part[4]] += $2
+  }
+  END { for (key in calls) printf "model calls, %s: %d\n", key, calls[key] }' | sort
